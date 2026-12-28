@@ -875,7 +875,7 @@ async def choose_quantity(call: CallbackQuery):
         return
     with db_conn() as db:
         product = db.execute(
-            "SELECT p.id,p.name,p.price_rub,p.key_term,"
+            "SELECT p.id,p.name,p.price_rub,p.key_term,p.shadowcheat_api,"
             "(SELECT COUNT(*) FROM stock s WHERE s.product_id=p.id AND s.status='available') AS stock "
             "FROM products p WHERE p.id=? AND p.active=1",
             (product_id,),
@@ -884,11 +884,14 @@ async def choose_quantity(call: CallbackQuery):
         await call.answer("Товар больше недоступен.", show_alert=True)
         return
     stock = product["stock"]
-    if stock <= 0:
-        await call.answer("Ключи закончились. Ожидайте пополнения.", show_alert=True)
-        await call.message.answer("😕 Ключи этого товара закончились. Дождитесь пополнения.")
-        return
-    quantities = [n for n in (1, 2, 3, 5, 10) if n <= stock]
+    if product["shadowcheat_api"]:
+        quantities = [1, 2, 3, 5, 10]
+    else:
+        if stock <= 0:
+            await call.answer("Ключи закончились. Ожидайте пополнения.", show_alert=True)
+            await call.message.answer("😕 Ключи этого товара закончились. Дождитесь пополнения.")
+            return
+        quantities = [n for n in (1, 2, 3, 5, 10) if n <= stock]
     rows = [
         [InlineKeyboardButton(
             text=f"{n} ключ{'а' if n in (2,3,4) else 'ей' if n >= 5 else ''} · {product['price_rub'] * n} ₽",
