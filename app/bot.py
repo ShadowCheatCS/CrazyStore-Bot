@@ -496,7 +496,7 @@ async def purchase(call: CallbackQuery):
             [InlineKeyboardButton(text="💳 Перейти к оплате", url=payment["pay_url"])]
         ])
         await call.message.answer(
-            "🧾 <b>ЗАКАЗ СОЗДАН</b>\\n"
+            "🧾 <b>ЗАКАЗ СОЗДАН</b>\n"
             "━━━━━━━━━━━━━━━━━━\\n"
             f"Номер: <code>{order_id}</code>\\n"
             f"Товар: <b>{escape(product['name'])}</b>\\n"
