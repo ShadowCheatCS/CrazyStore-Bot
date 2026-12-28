@@ -480,13 +480,14 @@ async def admin_catalog(message: Message):
     await message.answer("\n".join(lines) if cats or items else "Каталог пуст.")
 
 
-@dp.message(F.forward_from_chat)
+@dp.message(F.forward_origin)
 async def product_channel_forward(message: Message):
     uid = message.from_user.id
     state = feature_input.get(uid)
     if not admin(uid) or not state or state.get("mode") != "product_channel_forward":
         return
-    chat = message.forward_from_chat
+    origin = message.forward_origin
+    chat = getattr(origin, "chat", None) if getattr(origin, "type", None) == "channel" else None
     if not chat or chat.type != "channel":
         return await message.answer("Нужно переслать именно сообщение из канала.")
     try:
@@ -578,7 +579,7 @@ async def admin_text_input(message: Message):
                 return await message.answer("Привязка канала удалена.", reply_markup=admin_back())
             channel_ref = raw.strip()
             private_link = re.fullmatch(
-                r"(?:https?://)?t\\.me/(?:\\+([A-Za-z0-9_-]+)|joinchat/([A-Za-z0-9_-]+))/?",
+                r"(?:https?://)?t\.me/(?:\+([A-Za-z0-9_-]+)|joinchat/([A-Za-z0-9_-]+))/?",
                 channel_ref
             )
             if private_link:
@@ -589,10 +590,10 @@ async def admin_text_input(message: Message):
                     "Приватная ссылка принята. Теперь перешлите сюда любое сообщение из этого канала. "
                     "Используйте функцию «Переслать», а не копирование текста."
                 )
-            match = re.fullmatch(r"(?:https?://)?(?:www\\.)?t\\.me/([A-Za-z0-9_]{5,})/?", channel_ref)
+            match = re.fullmatch(r"(?:https?://)?(?:www\.)?t\.me/([A-Za-z0-9_]{5,})/?", channel_ref)
             if match:
                 channel_ref = "@" + match.group(1)
-            if not (channel_ref.startswith("@") or re.fullmatch(r"-100\\d{5,}", channel_ref)):
+            if not (channel_ref.startswith("@") or re.fullmatch(r"-100\d{5,}", channel_ref)):
                 feature_input[uid] = state
                 return await message.answer(
                     "Отправьте публичную ссылку t.me/имя, приватную ссылку t.me/+..., "
