@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import uuid
+import re
+from datetime import datetime, timedelta, timezone
 from html import escape
 
 from aiogram import Bot, Dispatcher, F
@@ -56,6 +58,7 @@ def admin_menu():
             [InlineKeyboardButton(text="🔑 Загрузить ключи", callback_data="admin:addkeys")],
             [InlineKeyboardButton(text="🗑 Удалить ключи", callback_data="admin:removekeys")],
             [InlineKeyboardButton(text="✏️ Редактировать товары", callback_data="admin:editproducts")],
+            [InlineKeyboardButton(text="🔗 Каналы товаров", callback_data="admin:channels")],
             [InlineKeyboardButton(text="👥 Пользователи", callback_data="admin:users")],
             [InlineKeyboardButton(text="📣 Рассылка", callback_data="admin:broadcast")],
             [InlineKeyboardButton(text="🎟 Промокоды", callback_data="admin:promos")],
@@ -165,6 +168,29 @@ async def admin_callbacks(call: CallbackQuery):
             for r in rows
         ) or "Товаров пока нет."
         await call.message.edit_text("📦 Товары и остатки\n\n" + text, reply_markup=admin_back())
+    elif action == "channels":
+        with db_conn() as db:
+            rows = db.execute("SELECT id,name,channel_id FROM products ORDER BY id DESC").fetchall()
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text=f'{r["name"]} · {"канал задан" if r["channel_id"] else "канал не задан"}',
+                callback_data=f'admin:setchannel:{r["id"]}'
+            )] for r in rows
+        ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
+        await call.message.answer("Выберите товар, для которого нужно указать канал:", reply_markup=kb)
+    elif action.startswith("setchannel:"):
+        try:
+            pid = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректный ID товара.", show_alert=True)
+            return
+        feature_input[call.from_user.id] = {"mode": "product_channel", "pid": pid}
+        await call.message.answer(
+            "Отправьте ссылку на публичный канал (например, https://t.me/channel) "
+            "или числовой ID приватного канала (например, -1001234567890).\n"
+            "Бот проверит права администратора и право приглашать пользователей. "
+            "Для удаления привязки отправьте: удалить"
+        )
     elif action == "editproducts":
         with db_conn() as db:
             rows = db.execute("SELECT id,name,price_rub,key_term FROM products ORDER BY id DESC").fetchall()
@@ -512,6 +538,43 @@ async def admin_text_input(message: Message):
     if uid in feature_input:
         state = feature_input.pop(uid)
         raw = message.text.strip()
+        if state["mode"] == "product_channel":
+            if raw.lower() in ("удалить", "remove", "нет"):
+                with db_conn() as db:
+                    db.execute("UPDATE products SET channel_id=NULL WHERE id=?", (state["pid"],))
+                return await message.answer("Привязка канала удалена.", reply_markup=admin_back())
+            channel_ref = raw.strip()
+            match = re.fullmatch(r"(?:https?://)?(?:www\\.)?t\\.me/([A-Za-z0-9_]{5,})/?", channel_ref)
+            if match:
+                channel_ref = "@" + match.group(1)
+            if not (channel_ref.startswith("@") or re.fullmatch(r"-100\\d{5,}", channel_ref)):
+                feature_input[uid] = state
+                return await message.answer(
+                    "Не удалось распознать канал. Пришлите публичную ссылку t.me/имя или числовой ID приватного канала."
+                )
+            try:
+                chat = await bot.get_chat(channel_ref)
+                me = await bot.get_me()
+                member = await bot.get_chat_member(chat.id, me.id)
+                if member.status not in ("administrator", "creator"):
+                    raise ValueError("Бот не является администратором канала.")
+                if member.status != "creator" and not getattr(member, "can_invite_users", False):
+                    raise ValueError("У бота нет права приглашать пользователей.")
+                with db_conn() as db:
+                    db.execute("UPDATE products SET channel_id=? WHERE id=?", (str(chat.id), state["pid"]))
+                return await message.answer(
+                    f"✅ Канал привязан: <b>{escape(chat.title or str(chat.id))}</b>\n"
+                    "Проверка пройдена: бот может создавать пригласительные ссылки.",
+                    parse_mode="HTML", reply_markup=admin_back()
+                )
+            except Exception as exc:
+                feature_input[uid] = state
+                logging.warning("Channel validation failed for product %s: %s", state["pid"], exc)
+                return await message.answer(
+                    f"❌ Не удалось подтвердить права бота: {escape(str(exc))}\n"
+                    "Добавьте бота администратором канала с правом приглашать пользователей и отправьте ссылку ещё раз.",
+                    parse_mode="HTML"
+                )
         if state["mode"] == "editproduct":
             try:
                 name, price, term = [part.strip() for part in raw.split("|", 2)]
@@ -909,26 +972,51 @@ async def deliver_outbox():
         await asyncio.sleep(3)
         with db_conn() as db:
             rows = db.execute(
-                "SELECT outbox.*,orders.key_term,orders.quantity FROM outbox "
+                "SELECT outbox.*,orders.key_term,orders.quantity,products.channel_id FROM outbox "
                 "LEFT JOIN orders ON orders.order_id=outbox.order_id "
+                "LEFT JOIN products ON products.id=orders.product_id "
                 "WHERE outbox.sent=0 ORDER BY outbox.rowid LIMIT 20"
             ).fetchall()
         for row in rows:
             try:
-                await bot.send_message(
-                    row["telegram_id"], (
-                        "✅ <b>ОПЛАТА ПОДТВЕРЖДЕНА</b>\n"
-                        "━━━━━━━━━━━━━━━━━━\n"
-                        "Ваши ключи:\n"
-                        f"<code>{escape(str(row['key_value']))}</code>\n\n"
-                        f"🔢 Количество: <b>{row['quantity'] or 1}</b>\n"
-                        f"⏳ Срок действия: <b>{row['key_term'] or 'Не указан'}</b>\n"
-                        "Ключ выдан автоматически.\n\n📎 Чтобы получить файл, напишите: @kmcvc"
-                    ), parse_mode="HTML"
+                invite_url = row["invite_url"]
+                if row["channel_id"] and not invite_url:
+                    expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+                    invite = await bot.create_chat_invite_link(
+                        chat_id=row["channel_id"],
+                        member_limit=1,
+                        expire_date=expires_at,
+                        name=f"Order {row['order_id']}"
+                    )
+                    invite_url = invite.invite_link
+                    with db_conn() as db:
+                        db.execute("UPDATE outbox SET invite_url=? WHERE order_id=? AND invite_url IS NULL",
+                                   (invite_url, row["order_id"]))
+                        saved = db.execute("SELECT invite_url FROM outbox WHERE order_id=?",
+                                            (row["order_id"],)).fetchone()
+                        invite_url = saved["invite_url"] if saved else invite_url
+                delivery_text = (
+                    "✅ <b>ОПЛАТА ПОДТВЕРЖДЕНА</b>\n"
+                    "━━━━━━━━━━━━━━━━━━\n"
+                    "Ваши ключи:\n"
+                    f"<code>{escape(str(row['key_value']))}</code>\n\n"
+                    f"🔢 Количество: <b>{row['quantity'] or 1}</b>\n"
+                    f"⏳ Срок действия: <b>{row['key_term'] or 'Не указан'}</b>\n"
+                    "Ключ выдан автоматически."
                 )
+                if invite_url:
+                    delivery_text += (
+                        "\n\n🔗 <b>Ссылка на канал с файлами:</b>\n"
+                        f"{escape(invite_url)}\n"
+                        "Ссылка одноразовая и действует 24 часа."
+                    )
+                else:
+                    delivery_text += "\n\n📎 Чтобы получить файл, напишите: @kmcvc"
+                await bot.send_message(row["telegram_id"], delivery_text, parse_mode="HTML")
                 with db_conn() as db:
                     db.execute("UPDATE outbox SET sent=1 WHERE order_id=?", (row["order_id"],))
             except Exception:
+                logging.exception("Outbox delivery failed for order_id=%s", row["order_id"])
                 continue
 
 
