@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import uuid
 from html import escape
 
@@ -454,57 +455,70 @@ async def category(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("item:"))
 async def purchase(call: CallbackQuery):
+    # Acknowledge immediately so Telegram does not leave the button spinning.
+    await call.answer("Оформляем заказ…")
     try:
         product_id = int(call.data.split(":", 1)[1])
-    except ValueError:
-        await call.answer("Некорректный товар.", show_alert=True)
+    except (ValueError, IndexError):
+        await call.message.answer("Не удалось определить товар. Откройте каталог и выберите его ещё раз.")
         return
 
     order_id = "cs_" + uuid.uuid4().hex
-    with db_conn() as db:
-        product = db.execute(
-            "SELECT * FROM products WHERE id=? AND active=1", (product_id,)
-        ).fetchone()
-        stock_count = db.execute(
-            "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
-            (product_id,),
-        ).fetchone()["n"]
-        if not product or not stock_count:
-            await call.answer("Товар закончился.", show_alert=True)
-            return
-        db.execute(
-            "INSERT INTO orders(order_id,telegram_id,product_id,amount_rub,key_term) VALUES(?,?,?,?,?)",
-            (order_id, call.from_user.id, product_id, product["price_rub"], product["key_term"]),
-        )
-
     try:
+        with db_conn() as db:
+            product = db.execute(
+                "SELECT * FROM products WHERE id=? AND active=1", (product_id,)
+            ).fetchone()
+            if not product:
+                await call.message.answer("Этот товар больше недоступен. Обновите каталог.")
+                return
+            stock_count = db.execute(
+                "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
+                (product_id,),
+            ).fetchone()["n"]
+            if not stock_count:
+                await call.message.answer("Ключи этого товара закончились. Попробуйте позже.")
+                return
+            key_term = product["key_term"] if "key_term" in product.keys() else "Не указан"
+            db.execute(
+                "INSERT INTO orders(order_id,telegram_id,product_id,amount_rub,key_term) "
+                "VALUES(?,?,?,?,?)",
+                (order_id, call.from_user.id, product_id, product["price_rub"], key_term),
+            )
+
         payment = await new_payment(order_id, product["price_rub"], product["name"])
         with db_conn() as db:
             db.execute(
-                "UPDATE orders SET payment_id=? WHERE order_id=?", (payment["payment_id"], order_id)
+                "UPDATE orders SET payment_id=? WHERE order_id=?",
+                (payment["payment_id"], order_id),
             )
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="💳 Перейти к оплате", url=payment["pay_url"])]
         ])
         await call.message.answer(
-            "🧾 <b>ЗАКАЗ СОЗДАН</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            f"Номер: <code>{order_id}</code>\n"
-            f"Товар: <b>{escape(product['name'])}</b>\n"
-            f"Стоимость: <b>{product['price_rub']} ₽</b>\n"
-            f"Срок ключа: <b>{product['key_term']}</b>\n\n"
+            "🧾 <b>ЗАКАЗ СОЗДАН</b>\\n"
+            "━━━━━━━━━━━━━━━━━━\\n"
+            f"Номер: <code>{order_id}</code>\\n"
+            f"Товар: <b>{escape(product['name'])}</b>\\n"
+            f"Стоимость: <b>{product['price_rub']} ₽</b>\\n"
+            f"Срок ключа: <b>{escape(str(key_term))}</b>\\n\\n"
             "Нажмите кнопку ниже для перехода к оплате. Ключ будет отправлен автоматически "
             "после подтверждения платежа.",
             reply_markup=keyboard,
             parse_mode="HTML",
         )
     except Exception:
+        logging.exception("Failed to create purchase for product_id=%s", product_id)
         with db_conn() as db:
-            db.execute("UPDATE orders SET status='payment_error' WHERE order_id=?", (order_id,))
+            db.execute(
+                "UPDATE orders SET status='payment_error' "
+                "WHERE order_id=? AND status='pending'",
+                (order_id,),
+            )
         await call.message.answer(
-            "Не удалось создать платёж. Проверьте настройки RollyPay или попробуйте позже."
+            "Не удалось создать заказ или платёж. Попробуйте ещё раз позже. "
+            "Если ошибка повторится, отправьте администратору последние строки логов Bothost."
         )
-    await call.answer()
 
 
 @dp.callback_query(F.data == "orders")
