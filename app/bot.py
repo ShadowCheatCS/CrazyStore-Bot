@@ -91,7 +91,11 @@ async def start(message: Message):
     if not display_name:
         display_name = user.username or str(user.id)
 
+    is_new_user = False
     with db_conn() as db:
+        is_new_user = db.execute(
+            "SELECT 1 FROM users WHERE telegram_id=?", (user.id,)
+        ).fetchone() is None
         # Older persistent databases may have a required full_name column,
         # while newly initialized databases may not. Match the actual schema.
         columns = {
@@ -112,6 +116,20 @@ async def start(message: Message):
             f"ON CONFLICT(telegram_id) DO UPDATE SET {updates}",
             values,
         )
+    if is_new_user:
+        username_label = f"@{escape(user.username)}" if user.username else "не указан"
+        registration_notice = (
+            "👤 <b>НОВЫЙ ПОЛЬЗОВАТЕЛЬ</b>\n"
+            f"Имя: <b>{escape(display_name)}</b>\n"
+            f"Username: {username_label}\n"
+            f"Telegram ID: <code>{user.id}</code>"
+        )
+        for admin_id in settings.admin_ids:
+            try:
+                await message.bot.send_message(admin_id, registration_notice, parse_mode="HTML")
+            except Exception:
+                logging.exception("Failed to notify admin %s about new user %s", admin_id, user.id)
+
     await message.answer(
         "🛒 <b>CRAZYSTORE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
