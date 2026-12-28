@@ -14,7 +14,7 @@ from aiogram.types import (
 
 from app.config import settings
 from app.db import db_conn
-from app.rollypay import new_payment
+from app.rollypay import new_payment, get_payment
 
 if not settings.bot_token:
     raise RuntimeError("Заполните BOT_TOKEN в переменных окружения")
@@ -23,7 +23,7 @@ bot = Bot(settings.bot_token)
 dp = Dispatcher()
 upload_mode = {}
 admin_input = {}
-quantity_input = {}
+quantity_input = {}\nfeature_input = {}
 
 
 def admin(uid: int) -> bool:
@@ -33,7 +33,7 @@ def admin(uid: int) -> bool:
 def menu(uid: int):
     rows = [
         [InlineKeyboardButton(text="🛍 Открыть каталог", callback_data="catalog")],
-        [InlineKeyboardButton(text="📦 Мои заказы", callback_data="orders")],
+        [InlineKeyboardButton(text="📦 Мои заказы", callback_data="orders")],\n        [InlineKeyboardButton(text="👤 Профиль", callback_data="profile")],\n        [InlineKeyboardButton(text="⭐ Избранное", callback_data="favorites")],
     ]
     if admin(uid):
         rows.append([InlineKeyboardButton(text="⚙️ Панель управления", callback_data="admin:home")])
@@ -48,7 +48,7 @@ def admin_menu():
             [InlineKeyboardButton(text="➕ Добавить категорию", callback_data="admin:addcat")],
             [InlineKeyboardButton(text="➕ Добавить товар", callback_data="admin:addproduct")],
             [InlineKeyboardButton(text="🔑 Загрузить ключи", callback_data="admin:addkeys")],
-            [InlineKeyboardButton(text="🗑 Удалить ключи", callback_data="admin:removekeys")],
+            [InlineKeyboardButton(text="🗑 Удалить ключи", callback_data="admin:removekeys")],\n            [InlineKeyboardButton(text="✏️ Редактировать товары", callback_data="admin:editproducts")],\n            [InlineKeyboardButton(text="👥 Пользователи", callback_data="admin:users")],\n            [InlineKeyboardButton(text="📣 Рассылка", callback_data="admin:broadcast")],\n            [InlineKeyboardButton(text="🎟 Промокоды", callback_data="admin:promos")],
             [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="admin:back")],
         ]
     )
@@ -155,6 +155,46 @@ async def admin_callbacks(call: CallbackQuery):
             for r in rows
         ) or "Товаров пока нет."
         await call.message.edit_text("📦 Товары и остатки\n\n" + text, reply_markup=admin_back())
+    elif action == "editproducts":
+        with db_conn() as db:
+            rows = db.execute("SELECT id,name,price_rub,key_term FROM products ORDER BY id DESC").fetchall()
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f'{r["name"]} · {r["price_rub"]} ₽', callback_data=f'admin:editproduct:{r["id"]}')]
+            for r in rows
+        ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
+        await call.message.answer("Выберите товар для редактирования:", reply_markup=kb)
+    elif action.startswith("editproduct:"):
+        try:
+            pid = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректный ID.", show_alert=True)
+            return
+        feature_input[call.from_user.id] = {"mode": "editproduct", "pid": pid}
+        await call.message.answer("Отправьте: Название | Цена в рублях | Срок действия")
+    elif action == "users":
+        with db_conn() as db:
+            rows = db.execute("SELECT telegram_id,username FROM users ORDER BY telegram_id DESC LIMIT 30").fetchall()
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f'{r["username"] or "без username"} · {r["telegram_id"]}', callback_data=f'admin:user:{r["telegram_id"]}')]
+            for r in rows
+        ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
+        await call.message.answer("Пользователи (последние 30):", reply_markup=kb)
+    elif action.startswith("user:"):
+        try:
+            target = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректный ID.", show_alert=True)
+            return
+        feature_input[call.from_user.id] = {"mode": "user", "target": target}
+        await call.message.answer("Отправьте «block причина» или «unblock».")
+    elif action == "broadcast":
+        feature_input[call.from_user.id] = {"mode": "broadcast"}
+        await call.message.answer("Отправьте текст рассылки.")
+    elif action == "promos":
+        with db_conn() as db:
+            rows = db.execute("SELECT code,discount_percent,max_uses,used_count FROM promo_codes WHERE active=1 ORDER BY code").fetchall()
+        lines = [f'{r["code"]}: -{r["discount_percent"]}%, {r["used_count"]}/{r["max_uses"] or "без лимита"}' for r in rows]
+        await call.message.answer(("🎟 Промокоды\\n" + "\\n".join(lines) if lines else "Промокодов пока нет.") + "\\nСоздать: /addpromo КОД ПРОЦЕНТЫ ЛИМИТ")
     elif action == "addcat":
         admin_input[call.from_user.id] = "addcat"
         await call.message.answer("Введите название новой категории.", reply_markup=admin_back())
@@ -430,6 +470,42 @@ async def admin_text_input(message: Message):
                 f"В наличии только {stock} ключей. Введите меньшее количество или /cancel."
             )
         return await create_purchase(message, uid, product_id, quantity)
+    if uid in feature_input:
+        state = feature_input.pop(uid)
+        raw = message.text.strip()
+        if state["mode"] == "editproduct":
+            try:
+                name, price, term = [part.strip() for part in raw.split("|", 2)]
+                price = int(price)
+                if not name or price <= 0 or not term:
+                    raise ValueError
+                with db_conn() as db:
+                    db.execute("UPDATE products SET name=?,price_rub=?,key_term=? WHERE id=?", (name, price, term, state["pid"]))
+                return await message.answer("Товар обновлён.", reply_markup=admin_back())
+            except Exception:
+                feature_input[uid] = state
+                return await message.answer("Формат: Название | Цена | Срок")
+        if state["mode"] == "user":
+            with db_conn() as db:
+                if raw.lower().startswith("block"):
+                    db.execute("INSERT OR REPLACE INTO blocked_users(telegram_id,reason) VALUES(?,?)", (state["target"], raw[5:].strip()))
+                elif raw.lower() == "unblock":
+                    db.execute("DELETE FROM blocked_users WHERE telegram_id=?", (state["target"],))
+                else:
+                    feature_input[uid] = state
+                    return await message.answer("Отправьте «block причина» или «unblock».")
+            return await message.answer("Статус пользователя обновлён.")
+        if state["mode"] == "broadcast":
+            with db_conn() as db:
+                targets = [r["telegram_id"] for r in db.execute("SELECT telegram_id FROM users").fetchall()]
+            sent = 0
+            for target in targets:
+                try:
+                    await bot.send_message(target, raw)
+                    sent += 1
+                except Exception:
+                    pass
+            return await message.answer(f"Рассылка завершена: {sent}/{len(targets)} доставлено.")
     if not admin(uid):
         return
     if uid in upload_mode:
@@ -764,6 +840,100 @@ async def deliver_outbox():
                     db.execute("UPDATE outbox SET sent=1 WHERE order_id=?", (row["order_id"],))
             except Exception:
                 continue
+
+
+
+@dp.callback_query(F.data == "profile")
+async def profile(call: CallbackQuery):
+    with db_conn() as db:
+        stats = db.execute("SELECT COUNT(*) AS n,COALESCE(SUM(amount_rub),0) AS total FROM orders WHERE telegram_id=? AND status='paid'", (call.from_user.id,)).fetchone()
+    await call.message.answer("👤 <b>ПРОФИЛЬ</b>\\n"
+        f"ID: <code>{call.from_user.id}</code>\\n"
+        f"Оплаченных заказов: <b>{stats['n']}</b>\\n"
+        f"Потрачено: <b>{stats['total']} ₽</b>", parse_mode="HTML")
+    await call.answer()
+
+
+@dp.callback_query(F.data == "favorites")
+async def favorites(call: CallbackQuery):
+    with db_conn() as db:
+        rows = db.execute("SELECT p.id,p.name,p.price_rub FROM favorites f JOIN products p ON p.id=f.product_id WHERE f.telegram_id=? AND p.active=1", (call.from_user.id,)).fetchall()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f'{r["name"]} · {r["price_rub"]} ₽', callback_data=f'item:{r["id"]}'),
+         InlineKeyboardButton(text="✖", callback_data=f'favdel:{r["id"]}')] for r in rows])
+    await call.message.answer("⭐ Избранное:" if rows else "Избранное пока пусто.", reply_markup=kb if rows else None)
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("favadd:"))
+async def favorite_add(call: CallbackQuery):
+    try:
+        pid = int(call.data.split(":", 1)[1])
+        with db_conn() as db:
+            db.execute("INSERT OR IGNORE INTO favorites(telegram_id,product_id) VALUES(?,?)", (call.from_user.id, pid))
+        await call.answer("Добавлено.")
+    except ValueError:
+        await call.answer("Некорректный товар.", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("favdel:"))
+async def favorite_delete(call: CallbackQuery):
+    try:
+        pid = int(call.data.split(":", 1)[1])
+        with db_conn() as db:
+            db.execute("DELETE FROM favorites WHERE telegram_id=? AND product_id=?", (call.from_user.id, pid))
+        await call.answer("Удалено.")
+        await favorites(call)
+    except ValueError:
+        await call.answer("Некорректный товар.", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("checkpay:"))
+async def check_payment_status(call: CallbackQuery):
+    oid = call.data.split(":", 1)[1]
+    with db_conn() as db:
+        row = db.execute("SELECT payment_id FROM orders WHERE order_id=? AND telegram_id=?", (oid, call.from_user.id)).fetchone()
+    if not row or not row["payment_id"]:
+        await call.answer("Платёж не найден.", show_alert=True)
+        return
+    try:
+        result = await get_payment(row["payment_id"])
+        status = str(result.get("status", "unknown"))
+        await call.message.answer(f"Статус платежа в RollyPay: <b>{escape(status)}</b>", parse_mode="HTML")
+        if status == "paid":
+            await call.message.answer("Если ключ не пришёл, обратитесь в поддержку: @kmcvc")
+        await call.answer()
+    except Exception:
+        logging.exception("Payment check failed for %s", oid)
+        await call.answer("Не удалось проверить платёж.", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("resend:"))
+async def resend_key(call: CallbackQuery):
+    oid = call.data.split(":", 1)[1]
+    with db_conn() as db:
+        row = db.execute("SELECT key_value FROM outbox WHERE order_id=? AND telegram_id=? AND sent=1", (oid, call.from_user.id)).fetchone()
+    if not row:
+        await call.answer("Ключ для заказа не найден.", show_alert=True)
+        return
+    await call.message.answer("🔁 Повторная отправка:\\n<code>" + escape(str(row["key_value"])) + "</code>\\nФайл: @kmcvc", parse_mode="HTML")
+    await call.answer()
+
+
+@dp.message(Command("addpromo"))
+async def add_promo(message: Message):
+    if not admin(message.from_user.id):
+        return
+    try:
+        _, code, percent, limit = message.text.split(maxsplit=3)
+        percent, limit = int(percent), int(limit)
+        if not code or not 1 <= percent <= 90 or limit < 0:
+            raise ValueError
+        with db_conn() as db:
+            db.execute("INSERT OR REPLACE INTO promo_codes(code,discount_percent,max_uses,used_count,active) VALUES(?,?,?,0,1)", (code.upper(), percent, limit))
+        await message.answer("Промокод создан.")
+    except Exception:
+        await message.answer("Формат: /addpromo КОД ПРОЦЕНТЫ ЛИМИТ (0 — без лимита)")
 
 
 async def run_bot():
