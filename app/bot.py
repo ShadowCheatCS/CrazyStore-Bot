@@ -177,7 +177,7 @@ async def admin_callbacks(call: CallbackQuery):
             for r in rows if r["active"]
         ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
         await call.message.edit_text("📦 Товары и остатки\\n\\n" + text, reply_markup=kb)
-        elif action == "shadowcheat":
+    elif action == "shadowcheat":
         with db_conn() as db:
             token_row = db.execute("SELECT setting_value FROM app_settings WHERE setting_key='shadowcheat_token'").fetchone()
             products = db.execute("SELECT id,name,key_term,shadowcheat_api FROM products WHERE active=1 ORDER BY name").fetchall()
