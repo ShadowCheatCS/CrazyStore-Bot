@@ -40,7 +40,7 @@ def amount_matches(event_amount, expected_amount) -> bool:
 async def fulfill_shadowcheat_order(job: dict):
     order_id = job["order_id"]
     if job.get("error"):
-        message = f"⚠️ ShadowCheat API: заказ {order_id} не выдан.\\n{job['error']}"
+        message = f"⚠️ ShadowCheat API: заказ {order_id} не выдан.\n{job['error']}"
         status = "failed"
     else:
         try:
@@ -65,13 +65,13 @@ async def fulfill_shadowcheat_order(job: dict):
                 with db_conn() as db:
                     db.execute("UPDATE external_orders SET status='failed',error=? WHERE order_id=?", (error, order_id))
                     db.execute("UPDATE orders SET status='external_error' WHERE order_id=?", (order_id,))
-                message = f"⚠️ ShadowCheat API отклонил заказ {order_id}.\\n{error}"
+                message = f"⚠️ ShadowCheat API отклонил заказ {order_id}.\n{error}"
                 status = "failed"
             else:
                 clean_keys = [str(key).strip() for key in keys]
                 if any(not key for key in clean_keys):
                     raise ValueError("API вернул пустой ключ.")
-                combined = "\\n".join(clean_keys)
+                combined = "\n".join(clean_keys)
                 with db_conn() as db:
                     for key in clean_keys:
                         db.execute(
@@ -100,7 +100,7 @@ async def fulfill_shadowcheat_order(job: dict):
             with db_conn() as db:
                 db.execute("UPDATE external_orders SET status='unknown',error=? WHERE order_id=?", (error, order_id))
                 db.execute("UPDATE orders SET status='external_unknown' WHERE order_id=?", (order_id,))
-            message = f"🚨 Неизвестный результат закупки ShadowCheat для {order_id}.\\n{error}"
+            message = f"🚨 Неизвестный результат закупки ShadowCheat для {order_id}.\n{error}"
             status = "unknown"
         except Exception as exc:
             error = f"{type(exc).__name__}: {str(exc)[:500]}"
@@ -246,7 +246,7 @@ async def rollypay_callback(request: Request):
                                     "UPDATE promo_uses SET redeemed=1 WHERE order_id=? AND redeemed=0",
                                     (order_id,),
                                 )
-                            combined_keys = "\\n".join(item["key_value"] for item in items)
+                            combined_keys = "\n".join(item["key_value"] for item in items)
                             db.execute(
                                 "INSERT OR IGNORE INTO outbox(order_id,telegram_id,key_value) VALUES(?,?,?)",
                                 (order_id, order["telegram_id"], combined_keys),
