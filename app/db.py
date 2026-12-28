@@ -123,6 +123,9 @@ def init_db():
                 reason TEXT DEFAULT ''
             );
         """)
+        promo_use_columns = {row["name"] for row in db.execute("PRAGMA table_info(promo_uses)").fetchall()}
+        if "redeemed" not in promo_use_columns:
+            db.execute("ALTER TABLE promo_uses ADD COLUMN redeemed INTEGER NOT NULL DEFAULT 0")
         db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS orders_order_id_unique "
             "ON orders(order_id) WHERE order_id IS NOT NULL"
