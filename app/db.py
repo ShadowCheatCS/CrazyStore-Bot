@@ -98,6 +98,31 @@ def init_db():
             db.execute("ALTER TABLE orders ADD COLUMN order_id TEXT")
         if "key_term" not in order_columns:
             db.execute("ALTER TABLE orders ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS favorites(
+                telegram_id INTEGER NOT NULL,
+                product_id INTEGER NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(telegram_id, product_id)
+            );
+            CREATE TABLE IF NOT EXISTS promo_codes(
+                code TEXT PRIMARY KEY COLLATE NOCASE,
+                discount_percent INTEGER NOT NULL,
+                max_uses INTEGER NOT NULL DEFAULT 0,
+                used_count INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE IF NOT EXISTS promo_uses(
+                code TEXT NOT NULL,
+                telegram_id INTEGER NOT NULL,
+                order_id TEXT NOT NULL UNIQUE,
+                PRIMARY KEY(code, telegram_id, order_id)
+            );
+            CREATE TABLE IF NOT EXISTS blocked_users(
+                telegram_id INTEGER PRIMARY KEY,
+                reason TEXT DEFAULT ''
+            );
+        """)
         db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS orders_order_id_unique "
             "ON orders(order_id) WHERE order_id IS NOT NULL"
