@@ -228,7 +228,7 @@ async def admin_callbacks(call: CallbackQuery):
                 await call.answer("Сначала добавь API-токен.", show_alert=True)
                 return
             new_state = 0 if row["shadowcheat_api"] else 1
-            days_match = re.search(r"\\d+", str(row["key_term"] or ""))
+            days_match = re.search(r"\d+", str(row["key_term"] or ""))
             if new_state and (not days_match or int(days_match.group()) not in (1,7,14,30,60)):
                 await call.answer("В сроке товара укажи 1, 7, 14, 30 или 60 дней.", show_alert=True)
                 return
