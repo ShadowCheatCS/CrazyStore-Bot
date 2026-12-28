@@ -497,11 +497,11 @@ async def purchase(call: CallbackQuery):
         ])
         await call.message.answer(
             "🧾 <b>ЗАКАЗ СОЗДАН</b>\n"
-            "━━━━━━━━━━━━━━━━━━\\n"
-            f"Номер: <code>{order_id}</code>\\n"
-            f"Товар: <b>{escape(product['name'])}</b>\\n"
-            f"Стоимость: <b>{product['price_rub']} ₽</b>\\n"
-            f"Срок ключа: <b>{escape(str(key_term))}</b>\\n\\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"Номер: <code>{order_id}</code>\n"
+            f"Товар: <b>{escape(product['name'])}</b>\n"
+            f"Стоимость: <b>{product['price_rub']} ₽</b>\n"
+            f"Срок ключа: <b>{escape(str(key_term))}</b>\n\n"
             "Нажмите кнопку ниже для перехода к оплате. Ключ будет отправлен автоматически "
             "после подтверждения платежа.",
             reply_markup=keyboard,
