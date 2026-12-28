@@ -204,7 +204,7 @@ async def admin_callbacks(call: CallbackQuery):
         with db_conn() as db:
             rows = db.execute("SELECT code,discount_percent,max_uses,used_count FROM promo_codes WHERE active=1 ORDER BY code").fetchall()
         lines = [f'{r["code"]}: -{r["discount_percent"]}%, {r["used_count"]}/{r["max_uses"] or "без лимита"}' for r in rows]
-        await call.message.answer(("🎟 Промокоды\\n" + "\\n".join(lines) if lines else "Промокодов пока нет.") + "\\nСоздать: /addpromo КОД ПРОЦЕНТЫ ЛИМИТ")
+        await call.message.answer(("🎟 Промокоды\n" + "\n".join(lines) if lines else "Промокодов пока нет.") + "\nСоздать: /addpromo КОД ПРОЦЕНТЫ ЛИМИТ")
     elif action == "addcat":
         admin_input[call.from_user.id] = "addcat"
         await call.message.answer("Введите название новой категории.", reply_markup=admin_back())
@@ -937,9 +937,9 @@ async def deliver_outbox():
 async def profile(call: CallbackQuery):
     with db_conn() as db:
         stats = db.execute("SELECT COUNT(*) AS n,COALESCE(SUM(amount_rub),0) AS total FROM orders WHERE telegram_id=? AND status='paid'", (call.from_user.id,)).fetchone()
-    await call.message.answer("👤 <b>ПРОФИЛЬ</b>\\n"
-        f"ID: <code>{call.from_user.id}</code>\\n"
-        f"Оплаченных заказов: <b>{stats['n']}</b>\\n"
+    await call.message.answer("👤 <b>ПРОФИЛЬ</b>\n"
+        f"ID: <code>{call.from_user.id}</code>\n"
+        f"Оплаченных заказов: <b>{stats['n']}</b>\n"
         f"Потрачено: <b>{stats['total']} ₽</b>", parse_mode="HTML")
     await call.answer()
 
@@ -1006,7 +1006,7 @@ async def resend_key(call: CallbackQuery):
     if not row:
         await call.answer("Ключ для заказа не найден.", show_alert=True)
         return
-    await call.message.answer("🔁 Повторная отправка:\\n<code>" + escape(str(row["key_value"])) + "</code>\\nФайл: @kmcvc", parse_mode="HTML")
+    await call.message.answer("🔁 Повторная отправка:\n<code>" + escape(str(row["key_value"])) + "</code>\nФайл: @kmcvc", parse_mode="HTML")
     await call.answer()
 
 
