@@ -1,0 +1,125 @@
+import hashlib
+import hmac
+import json
+from decimal import Decimal, InvalidOperation
+
+from fastapi import FastAPI, Request, HTTPException
+from app.config import settings
+from app.db import db_conn
+
+web = FastAPI(title="CrazyStore")
+
+
+def signature_ok(raw: bytes, timestamp: str, signature: str) -> bool:
+    if not settings.signing_secret or not timestamp or not signature:
+        return False
+    signed_payload = timestamp.encode("utf-8") + b"." + raw
+    expected = hmac.new(
+        settings.signing_secret.encode("utf-8"),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest()
+    supplied = signature.strip().lower()
+    if supplied.startswith("sha256="):
+        supplied = supplied[7:]
+    return hmac.compare_digest(expected, supplied)
+
+
+def amount_matches(event_amount, expected_amount) -> bool:
+    try:
+        return Decimal(str(event_amount)) == Decimal(str(expected_amount))
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+
+@web.post("/webhooks/rollypay")
+async def rollypay_callback(request: Request):
+    raw = await request.body()
+    timestamp = request.headers.get("X-Timestamp", "")
+    signature = request.headers.get("X-Signature", "")
+    if not signature_ok(raw, timestamp, signature):
+        raise HTTPException(status_code=403, detail="Invalid signature")
+
+    try:
+        event = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    order_id = str(event.get("order_id") or "")
+    payment_id = str(event.get("payment_id") or "")
+    status = str(event.get("status") or "")
+    event_type = str(event.get("event_type") or "")
+
+    if not order_id or not payment_id:
+        raise HTTPException(status_code=400, detail="Missing order_id/payment_id")
+
+    with db_conn() as db:
+        order = db.execute(
+            "SELECT * FROM orders WHERE order_id=?",
+            (order_id,),
+        ).fetchone()
+
+        # Ignore unknown or mismatched payments; never deliver based on order_id alone.
+        if not order or order["payment_id"] != payment_id:
+            return {"ok": True, "ignored": True}
+
+        # Test callbacks cannot trigger real inventory delivery unless explicitly enabled.
+        is_test = bool(event.get("test")) or request.headers.get("X-Test-Mode", "").lower() == "true"
+        if is_test and not settings.deliver_test_orders:
+            return {"ok": True, "test": True}
+
+        if event.get("currency") != "RUB" or not amount_matches(event.get("amount"), order["amount_rub"]):
+            raise HTTPException(status_code=400, detail="Payment amount/currency mismatch")
+
+        if status == "paid" and event_type == "payment.paid":
+            # Idempotent: an already fulfilled order never consumes another key.
+            if order["status"] not in ("paid", "paid_no_stock"):
+                item = db.execute(
+                    "SELECT id,key_value FROM stock "
+                    "WHERE product_id=? AND status='available' ORDER BY id LIMIT 1",
+                    (order["product_id"],),
+                ).fetchone()
+                if item:
+                    updated = db.execute(
+                        "UPDATE stock SET status='sold',order_id=? "
+                        "WHERE id=? AND status='available'",
+                        (order_id, item["id"]),
+                    ).rowcount
+                    if updated:
+                        db.execute(
+                            "UPDATE orders SET status='paid' WHERE order_id=?",
+                            (order_id,),
+                        )
+                        db.execute(
+                            "INSERT OR IGNORE INTO outbox(order_id,telegram_id,key_value) VALUES(?,?,?)",
+                            (order_id, order["telegram_id"], item["key_value"]),
+                        )
+                else:
+                    db.execute(
+                        "UPDATE orders SET status='paid_no_stock' WHERE order_id=?",
+                        (order_id,),
+                    )
+
+        elif status in ("refunded", "chargeback"):
+            db.execute(
+                "UPDATE orders SET status=? WHERE order_id=?",
+                (status, order_id),
+            )
+        elif status in ("expired", "canceled"):
+            if order["status"] not in ("paid", "paid_no_stock", "refunded", "chargeback"):
+                db.execute(
+                    "UPDATE orders SET status=? WHERE order_id=?",
+                    (status, order_id),
+                )
+
+    return {"ok": True}
+
+
+@web.get("/payment/success")
+async def success():
+    return {"message": "Платёж обрабатывается. Вернитесь в Telegram-бот."}
+
+
+@web.get("/payment/fail")
+async def fail():
+    return {"message": "Платёж не завершён. Вернитесь в Telegram-бот."}
