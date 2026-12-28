@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import logging
 from decimal import Decimal, InvalidOperation
 
 from fastapi import FastAPI, Request, HTTPException
@@ -45,6 +46,8 @@ async def rollypay_callback(request: Request):
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail="Invalid JSON")
 
+    logging.info("RollyPay webhook received: event_type=%s status=%s order_id=%s payment_id=%s test=%s", event.get("event_type"), event.get("status"), event.get("order_id"), event.get("payment_id"), event.get("test"))
+
     order_id = str(event.get("order_id") or "")
     payment_id = str(event.get("payment_id") or "")
     status = str(event.get("status") or "")
@@ -61,14 +64,17 @@ async def rollypay_callback(request: Request):
 
         # Ignore unknown or mismatched payments; never deliver based on order_id alone.
         if not order or order["payment_id"] != payment_id:
+            logging.warning("RollyPay webhook ignored: order not found or payment_id mismatch (order_id=%s)", order_id)
             return {"ok": True, "ignored": True}
 
         # Test callbacks cannot trigger real inventory delivery unless explicitly enabled.
         is_test = bool(event.get("test")) or request.headers.get("X-Test-Mode", "").lower() == "true"
         if is_test and not settings.deliver_test_orders:
+            logging.warning("RollyPay test payment not fulfilled: order_id=%s", order_id)
             return {"ok": True, "test": True}
 
         if event.get("currency") != "RUB" or not amount_matches(event.get("amount"), order["amount_rub"]):
+            logging.error("RollyPay payment mismatch: order_id=%s event_amount=%s expected=%s currency=%s", order_id, event.get("amount"), order["amount_rub"], event.get("currency"))
             raise HTTPException(status_code=400, detail="Payment amount/currency mismatch")
 
         if status == "paid" and event_type == "payment.paid":
@@ -95,6 +101,7 @@ async def rollypay_callback(request: Request):
                             (order_id, order["telegram_id"], item["key_value"]),
                         )
                 else:
+                    logging.error("Payment confirmed but stock is empty: order_id=%s product_id=%s", order_id, order["product_id"])
                     db.execute(
                         "UPDATE orders SET status='paid_no_stock' WHERE order_id=?",
                         (order_id,),
@@ -112,6 +119,7 @@ async def rollypay_callback(request: Request):
                     (status, order_id),
                 )
 
+    logging.info("RollyPay webhook processed: order_id=%s status=%s", order_id, status)
     return {"ok": True}
 
 
