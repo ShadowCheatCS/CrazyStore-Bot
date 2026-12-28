@@ -529,8 +529,20 @@ async def orders(call: CallbackQuery):
             "WHERE telegram_id=? ORDER BY rowid DESC LIMIT 10",
             (call.from_user.id,),
         ).fetchall()
-    result_text = "\n".join(
-        f'🧾 <code>{row["order_id"]}</code>\n💰 {row["amount_rub"]} ₽ · {row["status"]}' for row in rows
+    status_names = {
+        "pending": "Ожидает подтверждения оплаты",
+        "paid": "Оплачен",
+        "paid_no_stock": "Оплачен — нет ключей, свяжитесь с поддержкой",
+        "payment_error": "Ошибка создания платежа",
+        "expired": "Срок оплаты истёк",
+        "canceled": "Отменён",
+        "refunded": "Возвращён",
+        "chargeback": "Платёж оспорен",
+    }
+    result_text = "\\n".join(
+        f'🧾 <code>{row["order_id"]}</code>\\n'
+        f'💰 {row["amount_rub"]} ₽ · {status_names.get(row["status"], "Обрабатывается")}'
+        for row in rows
     ) or "У вас пока нет заказов."
     await call.message.answer(
         "📦 <b>МОИ ЗАКАЗЫ</b>\n━━━━━━━━━━━━━━━━━━\n" + result_text,
