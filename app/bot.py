@@ -650,6 +650,10 @@ async def admin_text_input(message: Message):
                 (raw_token,)
             )
         feature_input.pop(uid, None)
+        try:
+            await message.delete()
+        except Exception:
+            logging.warning("Could not delete the admin message containing the ShadowCheat token.")
         return await message.answer(
             "✅ API-токен сохранён. Теперь в разделе ShadowCheat API включи автозакупку для нужных товаров.",
             reply_markup=admin_back()
