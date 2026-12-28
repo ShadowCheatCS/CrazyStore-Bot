@@ -157,7 +157,7 @@ async def admin_callbacks(call: CallbackQuery):
             [InlineKeyboardButton(text="➕ Добавить подкатегорию", callback_data="admin:addsubcat")],
             [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]
         ])
-        await call.message.edit_text("📂 Категории и подкатегории\\n\\n" + ("\\n".join(lines) or "Категорий пока нет."), reply_markup=kb)
+        await call.message.edit_text("📂 Категории и подкатегории\n\n" + ("\n".join(lines) or "Категорий пока нет."), reply_markup=kb)
     elif action == "products":
         with db_conn() as db:
             rows = db.execute(
@@ -176,7 +176,7 @@ async def admin_callbacks(call: CallbackQuery):
             [InlineKeyboardButton(text=f'🗑 {r["name"]}', callback_data=f'admin:delproduct:{r["id"]}')]
             for r in rows if r["active"]
         ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
-        await call.message.edit_text("📦 Товары и остатки\\n\\n" + text, reply_markup=kb)
+        await call.message.edit_text("📦 Товары и остатки\n\n" + text, reply_markup=kb)
     elif action == "shadowcheat":
         with db_conn() as db:
             token_row = db.execute("SELECT setting_value FROM app_settings WHERE setting_key='shadowcheat_token'").fetchone()
@@ -194,8 +194,8 @@ async def admin_callbacks(call: CallbackQuery):
             [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]
         ])
         await call.message.answer(
-            "🔌 <b>SHADOWCHEAT API</b>\\n"
-            f"Токен: <b>{token_state}</b>\\n\\n"
+            "🔌 <b>SHADOWCHEAT API</b>\n"
+            f"Токен: <b>{token_state}</b>\n\n"
             "Включи API для нужных товаров. После подтверждения оплаты бот закупит ключи "
             "в ShadowCheat и отправит их покупателю. Закупка списывает баланс аккаунта реселлера.",
             reply_markup=kb, parse_mode="HTML"
@@ -203,7 +203,7 @@ async def admin_callbacks(call: CallbackQuery):
     elif action == "shadowtoken":
         feature_input[call.from_user.id] = {"mode": "shadowcheat_token"}
         await call.message.answer(
-            "Отправь API-токен из Mini App ShadowCheat → Профиль → API для реселлеров.\\n"
+            "Отправь API-токен из Mini App ShadowCheat → Профиль → API для реселлеров.\n"
             "Токен сохранится на сервере и не будет показываться повторно. Для отмены: /cancel",
             reply_markup=admin_back()
         )
@@ -634,14 +634,14 @@ async def product_channel_forward(message: Message):
             db.execute("UPDATE products SET channel_id=? WHERE id=?", (str(chat.id), state["pid"]))
         feature_input.pop(uid, None)
         return await message.answer(
-            f"✅ Канал привязан: <b>{escape(chat.title or str(chat.id))}</b>\\n"
+            f"✅ Канал привязан: <b>{escape(chat.title or str(chat.id))}</b>\n"
             "Проверка пройдена: бот может создавать пригласительные ссылки.",
             parse_mode="HTML", reply_markup=admin_back()
         )
     except Exception as exc:
         logging.warning("Private channel validation failed for product %s: %s", state["pid"], exc)
         return await message.answer(
-            f"❌ Не удалось подтвердить права: {escape(str(exc))}\\n"
+            f"❌ Не удалось подтвердить права: {escape(str(exc))}\n"
             "Проверьте, что бот добавлен администратором с правом приглашать пользователей.",
             parse_mode="HTML"
         )
@@ -894,7 +894,7 @@ async def admin_text_input(message: Message):
 async def catalog(call: CallbackQuery):
     with db_conn() as db:
         cats = db.execute(
-            "SELECT id,name FROM categories WHERE active=1 ORDER BY id"
+            "SELECT id,name FROM categories WHERE active=1 AND parent_id IS NULL ORDER BY id"
         ).fetchall()
     rows = [
         [InlineKeyboardButton(text=c["name"], callback_data=f'cat:{c["id"]}')]
@@ -933,8 +933,8 @@ async def category(call: CallbackQuery):
         callback_data=f'item:{p["id"]}'
     )] for p in items]
     await call.message.answer(
-        f'📂 <b>{escape(cat["name"])}</b>\\n━━━━━━━━━━━━━━━━━━\\nВыберите вложенную категорию или товар:'
-        if rows else f'📂 <b>{escape(cat["name"])}</b>\\nВ этой категории пока пусто.',
+        f'📂 <b>{escape(cat["name"])}</b>\n━━━━━━━━━━━━━━━━━━\nВыберите вложенную категорию или товар:'
+        if rows else f'📂 <b>{escape(cat["name"])}</b>\nВ этой категории пока пусто.',
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None, parse_mode="HTML"
     )
     await call.answer()
