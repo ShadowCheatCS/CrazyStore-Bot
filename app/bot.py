@@ -1157,6 +1157,73 @@ async def enter_promo(call: CallbackQuery):
     await call.message.answer("Введите промокод или /cancel для отмены:")
 
 
+@dp.callback_query(F.data.startswith("cancelorder:"))
+async def cancel_order(call: CallbackQuery):
+    order_id = call.data.split(":", 1)[1].strip()
+    if not order_id or len(order_id) > 100:
+        await call.answer("Некорректный номер заказа.", show_alert=True)
+        return
+
+    # Verify ownership and current state before contacting the payment provider.
+    with db_conn() as db:
+        row = db.execute(
+            "SELECT payment_id,status FROM orders WHERE order_id=? AND telegram_id=?",
+            (order_id, call.from_user.id),
+        ).fetchone()
+
+    if not row:
+        await call.answer("Заказ не найден.", show_alert=True)
+        return
+    if row["status"] != "pending":
+        await call.answer("Этот заказ уже нельзя отменить.", show_alert=True)
+        return
+    if not row["payment_id"]:
+        await call.answer("У заказа не найден платёж.", show_alert=True)
+        return
+
+    # Do not cancel locally if the provider reports a completed payment.
+    try:
+        payment = await get_payment(row["payment_id"])
+        provider_status = str(payment.get("status", "")).strip().lower()
+    except Exception:
+        logging.exception("Cannot verify payment before cancelling order %s", order_id)
+        await call.answer("Не удалось проверить оплату. Попробуйте позже.", show_alert=True)
+        return
+
+    if provider_status in {"paid", "completed", "success", "succeeded"}:
+        await call.answer("Платёж уже прошёл. Отмена недоступна.", show_alert=True)
+        return
+    if provider_status not in {"pending", "created", "waiting", "unpaid", "new", "expired", "canceled", "cancelled", "failed", "declined"}:
+        await call.answer("Статус платежа неясен. Попробуйте позже.", show_alert=True)
+        return
+
+    with db_conn() as db:
+        changed = db.execute(
+            "UPDATE orders SET status='cancelled_by_user' "
+            "WHERE order_id=? AND telegram_id=? AND status='pending'",
+            (order_id, call.from_user.id),
+        ).rowcount
+        if changed:
+            db.execute(
+                "DELETE FROM promo_uses WHERE order_id=? AND telegram_id=? AND redeemed=0",
+                (order_id, call.from_user.id),
+            )
+
+    if not changed:
+        await call.answer("Заказ уже изменён или обработан.", show_alert=True)
+        return
+
+    await call.answer("Заказ отменён.")
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await call.message.answer(
+        f"❌ Заказ <code>{escape(order_id)}</code> отменён. Не оплачивайте старую ссылку.",
+        parse_mode="HTML",
+    )
+
+
 @dp.callback_query(F.data == "orders")
 async def orders(call: CallbackQuery):
     with db_conn() as db:
