@@ -69,6 +69,9 @@ def init_db():
             """
         )
         # Additive migrations for existing persistent SQLite databases.
+        category_columns = {row["name"] for row in db.execute("PRAGMA table_info(categories)").fetchall()}
+        if "parent_id" not in category_columns:
+            db.execute("ALTER TABLE categories ADD COLUMN parent_id INTEGER REFERENCES categories(id)")
         product_columns = {row["name"] for row in db.execute("PRAGMA table_info(products)").fetchall()}
         if "key_term" not in product_columns:
             db.execute("ALTER TABLE products ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
