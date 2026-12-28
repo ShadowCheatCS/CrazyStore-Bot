@@ -136,15 +136,54 @@ async def admin_callbacks(call: CallbackQuery):
             for r in rows
         ) or "Товаров пока нет."
         await call.message.edit_text("📦 Товары и остатки\n\n" + text, reply_markup=admin_back())
-    elif action in {"addcat", "addproduct", "addkeys"}:
-        admin_input[call.from_user.id] = action
-        prompts = {
-            "addcat": "Отправьте название новой категории одним сообщением.",
-            "addproduct": "Отправьте данные товара в формате:\nID_категории | Название | Цена_в_рублях",
-            "addkeys": "Отправьте ID товара. Следующим сообщением пришлите ключи — каждый с новой строки.",
+    elif action == "addcat":
+        admin_input[call.from_user.id] = "addcat"
+        await call.message.answer("Введите название новой категории.", reply_markup=admin_back())
+    elif action == "addproduct":
+        with db_conn() as db:
+            categories = db.execute(
+                "SELECT id,name FROM categories WHERE active=1 ORDER BY name"
+            ).fetchall()
+        if not categories:
+            await call.message.answer(
+                "Сначала создайте категорию.", reply_markup=admin_back()
+            )
+        else:
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=row["name"], callback_data=f"admin:productcat:{row['id']}"
+                )]
+                for row in categories
+            ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
+            await call.message.answer("Выберите категорию для нового товара:", reply_markup=keyboard)
+    elif action.startswith("productcat:"):
+        try:
+            category_id = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректная категория.", show_alert=True)
+            return
+        with db_conn() as db:
+            category = db.execute(
+                "SELECT id,name FROM categories WHERE id=? AND active=1", (category_id,)
+            ).fetchone()
+        if not category:
+            await call.answer("Категория не найдена.", show_alert=True)
+            return
+        admin_input[call.from_user.id] = {
+            "step": "product_name", "category_id": category_id
         }
-        await call.message.answer(prompts[action], reply_markup=admin_back())
+        await call.message.answer(
+            f"Категория: {category['name']}\nВведите название товара:",
+            reply_markup=admin_back(),
+        )
+    elif action == "addkeys":
+        admin_input[call.from_user.id] = "addkeys"
+        await call.message.answer(
+            "Введите ID товара. Следующим сообщением пришлите ключи — каждый с новой строки.",
+            reply_markup=admin_back(),
+        )
     elif action == "back":
+        admin_input.pop(call.from_user.id, None)
         await call.message.answer("Главное меню:", reply_markup=menu(call.from_user.id))
     await call.answer()
 
@@ -249,6 +288,33 @@ async def admin_text_input(message: Message):
                 [(product_id, value) for value in values],
             )
         return await message.answer(f"Загрузка завершена. Строк обработано: {len(values)}")
+    action = admin_input.get(uid)
+    if isinstance(action, dict) and action.get("step") == "product_name":
+        name = message.text.strip()
+        if not name:
+            return await message.answer("Название не может быть пустым. Введите название товара:")
+        action["name"] = name
+        action["step"] = "product_price"
+        admin_input[uid] = action
+        return await message.answer(f"Товар: {name}\nТеперь введите цену в рублях (только число):")
+    if isinstance(action, dict) and action.get("step") == "product_price":
+        try:
+            price = int(message.text.strip())
+            if price <= 0:
+                raise ValueError
+        except ValueError:
+            return await message.answer("Цена должна быть положительным целым числом. Введите цену ещё раз:")
+        with db_conn() as db:
+            cur = db.execute(
+                "INSERT INTO products(category_id,name,price_rub) VALUES(?,?,?)",
+                (action["category_id"], action["name"], price),
+            )
+            product_id = cur.lastrowid
+        admin_input.pop(uid, None)
+        return await message.answer(
+            f"✅ Товар «{action['name']}» создан.\nID: {product_id}\nЦена: {price} ₽",
+            reply_markup=admin_back(),
+        )
     action = admin_input.pop(uid, None)
     if action == "addcat":
         name = message.text.strip()
