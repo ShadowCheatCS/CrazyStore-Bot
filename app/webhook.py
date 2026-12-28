@@ -2,6 +2,8 @@ import hashlib
 import hmac
 import json
 import logging
+import re
+import httpx
 
 from aiogram import Bot
 from decimal import Decimal, InvalidOperation
@@ -35,6 +37,102 @@ def amount_matches(event_amount, expected_amount) -> bool:
         return False
 
 
+async def fulfill_shadowcheat_order(job: dict):
+    order_id = job["order_id"]
+    if job.get("error"):
+        message = f"⚠️ ShadowCheat API: заказ {order_id} не выдан.\\n{job['error']}"
+        status = "failed"
+    else:
+        try:
+            timeout = httpx.Timeout(25.0, connect=10.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    "https://bot-1797591825-5357-kreyzi.bothost.tech/v1/keys",
+                    headers={
+                        "Authorization": f"Bearer {job['token']}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                    },
+                    json={"days": job["days"], "qty": job["quantity"]},
+                )
+            try:
+                data = response.json()
+            except ValueError:
+                data = {}
+            keys = data.get("keys") if isinstance(data, dict) else None
+            if response.status_code != 200 or not isinstance(keys, list) or len(keys) != job["quantity"] or not data.get("ok"):
+                error = f"HTTP {response.status_code}: {str(data)[:700]}"
+                with db_conn() as db:
+                    db.execute("UPDATE external_orders SET status='failed',error=? WHERE order_id=?", (error, order_id))
+                    db.execute("UPDATE orders SET status='external_error' WHERE order_id=?", (order_id,))
+                message = f"⚠️ ShadowCheat API отклонил заказ {order_id}.\\n{error}"
+                status = "failed"
+            else:
+                clean_keys = [str(key).strip() for key in keys]
+                if any(not key for key in clean_keys):
+                    raise ValueError("API вернул пустой ключ.")
+                combined = "\\n".join(clean_keys)
+                with db_conn() as db:
+                    for key in clean_keys:
+                        db.execute(
+                            "INSERT OR IGNORE INTO stock(product_id,key_value,status,order_id) VALUES(?,?,'sold',?)",
+                            (job["product_id"], key, order_id)
+                        )
+                    db.execute(
+                        "UPDATE external_orders SET status='fulfilled',keys_json=?,error=NULL WHERE order_id=?",
+                        (json.dumps(clean_keys, ensure_ascii=False), order_id)
+                    )
+                    db.execute("UPDATE orders SET status='paid' WHERE order_id=?", (order_id,))
+                    promo_use = db.execute(
+                        "SELECT code FROM promo_uses WHERE order_id=? AND redeemed=0", (order_id,)
+                    ).fetchone()
+                    if promo_use:
+                        db.execute("UPDATE promo_codes SET used_count=used_count+1 WHERE code=?", (promo_use["code"],))
+                        db.execute("UPDATE promo_uses SET redeemed=1 WHERE order_id=?", (order_id,))
+                    db.execute(
+                        "INSERT OR IGNORE INTO outbox(order_id,telegram_id,key_value) VALUES(?,?,?)",
+                        (order_id, job["telegram_id"], combined)
+                    )
+                logging.info("ShadowCheat keys purchased for order_id=%s qty=%s", order_id, len(clean_keys))
+                return
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            error = f"Сетевой сбой/тайм-аут; проверьте историю заказов ShadowCheat перед повторной закупкой. {type(exc).__name__}"
+            with db_conn() as db:
+                db.execute("UPDATE external_orders SET status='unknown',error=? WHERE order_id=?", (error, order_id))
+                db.execute("UPDATE orders SET status='external_unknown' WHERE order_id=?", (order_id,))
+            message = f"🚨 Неизвестный результат закупки ShadowCheat для {order_id}.\\n{error}"
+            status = "unknown"
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {str(exc)[:500]}"
+            with db_conn() as db:
+                db.execute("UPDATE external_orders SET status='failed',error=? WHERE order_id=?", (error, order_id))
+                db.execute("UPDATE orders SET status='external_error' WHERE order_id=?", (order_id,))
+            message = f"⚠️ Ошибка обработки ShadowCheat для {order_id}: {error}"
+            status = "failed"
+
+    client = Bot(settings.bot_token)
+    try:
+        for admin_id in settings.admin_ids:
+            try:
+                await client.send_message(admin_id, message)
+            except Exception:
+                logging.exception("Failed to notify admin about ShadowCheat order %s", order_id)
+        if status == "failed":
+            await client.send_message(
+                job["telegram_id"],
+                "Оплата подтверждена, но автоматическая выдача ключа не завершилась. "
+                "Администратор уже получил уведомление; не оплачивайте заказ повторно."
+            )
+        else:
+            await client.send_message(
+                job["telegram_id"],
+                "Оплата подтверждена. Результат получения ключа проверяется администратором. "
+                "Не оформляйте повторную покупку."
+            )
+    finally:
+        await client.session.close()
+
+
 @web.post("/webhooks/rollypay")
 async def rollypay_callback(request: Request):
     raw = await request.body()
@@ -59,6 +157,7 @@ async def rollypay_callback(request: Request):
         raise HTTPException(status_code=400, detail="Missing order_id/payment_id")
 
     notification = None
+    external_job = None
     with db_conn() as db:
         order = db.execute(
             "SELECT * FROM orders WHERE order_id=?",
@@ -81,10 +180,45 @@ async def rollypay_callback(request: Request):
             raise HTTPException(status_code=400, detail="Payment amount/currency mismatch")
 
         if status == "paid" and event_type == "payment.paid":
-            # Idempotent: an already fulfilled order never consumes another key.
-            if order["status"] not in ("paid", "paid_no_stock"):
-                quantity = max(1, int(order["quantity"] or 1))
-                items = db.execute(
+            # External procurement is reserved once before making the remote call.
+            if order["status"] not in ("paid", "paid_no_stock", "external_processing", "external_error", "external_unknown"):
+                product = db.execute(
+                    "SELECT shadowcheat_api FROM products WHERE id=?", (order["product_id"],)
+                ).fetchone()
+                if product and product["shadowcheat_api"]:
+                    token_row = db.execute(
+                        "SELECT setting_value FROM app_settings WHERE setting_key='shadowcheat_token'"
+                    ).fetchone()
+                    days_match = re.search(r"\d+", str(order["key_term"] or ""))
+                    days = int(days_match.group()) if days_match else 0
+                    quantity = max(1, int(order["quantity"] or 1))
+                    if not token_row or not token_row["setting_value"] or days not in (1, 7, 14, 30, 60) or quantity > 100:
+                        db.execute("UPDATE orders SET status='external_error' WHERE order_id=?", (order_id,))
+                        db.execute(
+                            "INSERT OR REPLACE INTO external_orders(order_id,status,error) VALUES(?,?,?)",
+                            (order_id, "failed", "Missing token or unsupported duration/quantity")
+                        )
+                        external_job = {"error": "Проверьте API-токен, срок товара (1/7/14/30/60 дней) и количество (до 100).",
+                                        "telegram_id": order["telegram_id"], "order_id": order_id}
+                    else:
+                        db.execute(
+                            "INSERT OR IGNORE INTO external_orders(order_id,status) VALUES(?, 'processing')",
+                            (order_id,)
+                        )
+                        reserved = db.execute(
+                            "SELECT status FROM external_orders WHERE order_id=?", (order_id,)
+                        ).fetchone()
+                        if reserved and reserved["status"] == "processing":
+                            db.execute("UPDATE orders SET status='external_processing' WHERE order_id=?", (order_id,))
+                            external_job = {
+                                "order_id": order_id, "product_id": order["product_id"],
+                                "telegram_id": order["telegram_id"], "quantity": quantity,
+                                "days": days, "token": token_row["setting_value"],
+                                "key_term": order["key_term"]
+                            }
+                else:
+                    quantity = max(1, int(order["quantity"] or 1))
+                    items = db.execute(
                     "SELECT id,key_value FROM stock "
                     "WHERE product_id=? AND status='available' ORDER BY id LIMIT ?",
                     (order["product_id"], quantity),
@@ -162,6 +296,9 @@ async def rollypay_callback(request: Request):
                         "amount": order["amount_rub"],
                         "status": status,
                     }
+
+    if external_job:
+        await fulfill_shadowcheat_order(external_job)
 
     if notification:
         messages = {
