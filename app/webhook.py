@@ -129,6 +129,19 @@ async def rollypay_callback(request: Request):
                         "UPDATE orders SET status='paid_no_stock' WHERE order_id=?",
                         (order_id,),
                     )
+                    promo_use = db.execute(
+                        "SELECT code FROM promo_uses WHERE order_id=? AND redeemed=0",
+                        (order_id,),
+                    ).fetchone()
+                    if promo_use:
+                        db.execute(
+                            "UPDATE promo_codes SET used_count=used_count+1 WHERE code=?",
+                            (promo_use["code"],),
+                        )
+                        db.execute(
+                            "UPDATE promo_uses SET redeemed=1 WHERE order_id=? AND redeemed=0",
+                            (order_id,),
+                        )
 
         elif status in ("refunded", "chargeback"):
             db.execute(
