@@ -29,11 +29,11 @@ def admin(uid: int) -> bool:
 
 def menu(uid: int):
     rows = [
-        [InlineKeyboardButton(text="Каталог", callback_data="catalog")],
-        [InlineKeyboardButton(text="Мои заказы", callback_data="orders")],
+        [InlineKeyboardButton(text="🛍 Открыть каталог", callback_data="catalog")],
+        [InlineKeyboardButton(text="📦 Мои заказы", callback_data="orders")],
     ]
     if admin(uid):
-        rows.append([InlineKeyboardButton(text="⚙️ Админ-панель", callback_data="admin:home")])
+        rows.append([InlineKeyboardButton(text="⚙️ Панель управления", callback_data="admin:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -84,7 +84,16 @@ async def start(message: Message):
             f"ON CONFLICT(telegram_id) DO UPDATE SET {updates}",
             values,
         )
-    await message.answer("Добро пожаловать в CrazyStore.", reply_markup=menu(user.id))
+    await message.answer(
+        "🛒 <b>CRAZYSTORE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"Здравствуйте, {display_name}!\n\n"
+        "Здесь вы можете выбрать товар, оформить заказ и получить ключ автоматически "
+        "после подтверждения оплаты.\n\n"
+        "👇 <b>Выберите нужный раздел:</b>",
+        reply_markup=menu(user.id),
+        parse_mode="HTML",
+    )
 
 
 @dp.message(Command("admin"))
@@ -108,9 +117,14 @@ async def admin_callbacks(call: CallbackQuery):
             stock = db.execute("SELECT COUNT(*) AS n FROM stock WHERE status='available'").fetchone()["n"]
             pending = db.execute("SELECT COUNT(*) AS n FROM orders WHERE status='pending'").fetchone()["n"]
         await call.message.edit_text(
-            "⚙️ Админ-панель CrazyStore\n\n"
-            f"Категорий: {cats}\nТоваров: {products}\nКлючей в наличии: {stock}\n"
-            f"Ожидают оплаты: {pending}",
+            "⚙️ <b>ПАНЕЛЬ УПРАВЛЕНИЯ</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "📊 <b>Состояние магазина</b>\n"
+            f"📂 Категорий: <b>{cats}</b>\n"
+            f"🛍 Товаров: <b>{products}</b>\n"
+            f"🔑 Ключей в наличии: <b>{stock}</b>\n"
+            f"⏳ Ожидают оплаты: <b>{pending}</b>\n\n"
+            "Выберите действие:",
             reply_markup=admin_menu(),
         )
     elif action == "categories":
@@ -356,7 +370,8 @@ async def catalog(call: CallbackQuery):
         for c in cats
     ]
     await call.message.answer(
-        "Выберите категорию:" if rows else "Каталог пока пуст.",
+        "🛍 <b>КАТАЛОГ</b>\n━━━━━━━━━━━━━━━━━━\nВыберите категорию:"
+        if rows else "🛍 <b>КАТАЛОГ</b>\n━━━━━━━━━━━━━━━━━━\nПока здесь нет категорий.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,
     )
     await call.answer()
@@ -371,7 +386,7 @@ async def category(call: CallbackQuery):
         return
     with db_conn() as db:
         items = db.execute(
-            "SELECT p.id,p.name,p.price_rub,COUNT(s.id) AS n "
+            "SELECT p.id,p.name,p.price_rub,p.key_term,COUNT(s.id) AS n "
             "FROM products p LEFT JOIN stock s "
             "ON s.product_id=p.id AND s.status='available' "
             "WHERE p.category_id=? AND p.active=1 "
@@ -380,13 +395,14 @@ async def category(call: CallbackQuery):
         ).fetchall()
     rows = [
         [InlineKeyboardButton(
-            text=f'{p["name"]} — {p["price_rub"]} ₽',
+            text=f'{p["name"]} · {p["price_rub"]} ₽',
             callback_data=f'item:{p["id"]}',
         )]
         for p in items if p["n"] > 0
     ]
     await call.message.answer(
-        "Выберите товар:" if rows else "Нет товаров в наличии.",
+        "📦 <b>ТОВАРЫ КАТЕГОРИИ</b>\n━━━━━━━━━━━━━━━━━━\nВыберите подходящий товар:"
+        if rows else "📦 <b>ТОВАРЫ</b>\n━━━━━━━━━━━━━━━━━━\nСейчас нет товаров в наличии.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,
     )
     await call.answer()
@@ -424,11 +440,17 @@ async def purchase(call: CallbackQuery):
                 "UPDATE orders SET payment_id=? WHERE order_id=?", (payment["payment_id"], order_id)
             )
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="Оплатить через RollyPay", url=payment["pay_url"])]
+            [InlineKeyboardButton(text="💳 Перейти к оплате", url=payment["pay_url"])]
         ])
         await call.message.answer(
-            f'Заказ {order_id}\nСумма: {product["price_rub"]} ₽\n'
-            "После подтверждения оплаты ключ придёт сюда.",
+            "🧾 <b>ЗАКАЗ СОЗДАН</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"Номер: <code>{order_id}</code>\n"
+            f"Товар: <b>{product['name']}</b>\n"
+            f"Стоимость: <b>{product['price_rub']} ₽</b>\n"
+            f"Срок ключа: <b>{product['key_term']}</b>\n\n"
+            "Нажмите кнопку ниже для перехода к оплате. Ключ будет отправлен автоматически "
+            "после подтверждения платежа.",
             reply_markup=keyboard,
         )
     except Exception:
@@ -449,9 +471,12 @@ async def orders(call: CallbackQuery):
             (call.from_user.id,),
         ).fetchall()
     result_text = "\n".join(
-        f'{row["order_id"]} — {row["amount_rub"]} ₽ — {row["status"]}' for row in rows
-    ) or "Заказов пока нет."
-    await call.message.answer(result_text)
+        f'🧾 <code>{row["order_id"]}</code>\n💰 {row["amount_rub"]} ₽ · {row["status"]}' for row in rows
+    ) or "У вас пока нет заказов."
+    await call.message.answer(
+        "📦 <b>МОИ ЗАКАЗЫ</b>\n━━━━━━━━━━━━━━━━━━\n" + result_text,
+        parse_mode="HTML",
+    )
     await call.answer()
 
 
@@ -467,7 +492,14 @@ async def deliver_outbox():
         for row in rows:
             try:
                 await bot.send_message(
-                    row["telegram_id"], f'Оплата подтверждена. Ваш ключ:\n{row["key_value"]}\nСрок действия: {row["key_term"] or "Не указан"}'
+                    row["telegram_id"], (
+                        "✅ <b>ОПЛАТА ПОДТВЕРЖДЕНА</b>\n"
+                        "━━━━━━━━━━━━━━━━━━\n"
+                        "Ваш ключ:\n"
+                        f"<code>{row['key_value']}</code>\n\n"
+                        f"⏳ Срок действия: <b>{row['key_term'] or 'Не указан'}</b>\n"
+                        "Спасибо за покупку!"
+                    ), parse_mode="HTML"
                 )
                 with db_conn() as db:
                     db.execute("UPDATE outbox SET sent=1 WHERE order_id=?", (row["order_id"],))
