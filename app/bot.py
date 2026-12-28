@@ -171,14 +171,14 @@ async def admin_callbacks(call: CallbackQuery):
     elif action == "products":
         with db_conn() as db:
             rows = db.execute(
-                "SELECT p.id,p.category_id,p.name,p.price_rub,p.key_term,p.active,"
+                "SELECT p.id,p.category_id,p.name,p.price_rub,p.key_term,p.active,p.shadowcheat_api,"
                 "SUM(CASE WHEN s.status='available' THEN 1 ELSE 0 END) AS stock "
                 "FROM products p LEFT JOIN stock s ON s.product_id=p.id "
                 "GROUP BY p.id ORDER BY p.id DESC"
             ).fetchall()
         text = "\n".join(
             f'#{r["id"]} — {r["name"]}; кат. {r["category_id"]}; '
-            f'{r["price_rub"]} ₽; срок: {r["key_term"]}; ключей: {r["stock"] or 0}; '
+            f'{r["price_rub"]} ₽; срок: {r["key_term"]}; ключей: {"∞ (API)" if r["shadowcheat_api"] else (r["stock"] or 0)}; '
             f'{"активен" if r["active"] else "выключен"}'
             for r in rows
         ) or "Товаров пока нет."
@@ -609,7 +609,7 @@ async def admin_catalog(message: Message):
     with db_conn() as db:
         cats = db.execute("SELECT id,name FROM categories ORDER BY id").fetchall()
         items = db.execute(
-            "SELECT p.id,p.category_id,p.name,p.price_rub,COUNT(s.id) AS n "
+            "SELECT p.id,p.category_id,p.name,p.price_rub,p.shadowcheat_api,COUNT(s.id) AS n "
             "FROM products p LEFT JOIN stock s "
             "ON s.product_id=p.id AND s.status='available' "
             "GROUP BY p.id ORDER BY p.id"
@@ -617,7 +617,7 @@ async def admin_catalog(message: Message):
     lines = ["Категории:"] + [f'#{c["id"]} {c["name"]}' for c in cats]
     lines += ["", "Товары:"] + [
         f'#{p["id"]} (кат. {p["category_id"]}) {p["name"]} — '
-        f'{p["price_rub"]} ₽; ключей: {p["n"]}'
+        f'{p["price_rub"]} ₽; ключей: {"∞ (API)" if p["shadowcheat_api"] else p["n"]}'
         for p in items
     ]
     await message.answer("\n".join(lines) if cats or items else "Каталог пуст.")
@@ -933,13 +933,13 @@ async def category(call: CallbackQuery):
             return
         children = db.execute("SELECT id,name FROM categories WHERE parent_id=? AND active=1 ORDER BY name", (category_id,)).fetchall()
         items = db.execute(
-            "SELECT p.id,p.name,p.price_rub,p.key_term,COUNT(s.id) AS n "
+            "SELECT p.id,p.name,p.price_rub,p.key_term,p.shadowcheat_api,COUNT(s.id) AS n "
             "FROM products p LEFT JOIN stock s ON s.product_id=p.id AND s.status='available' "
             "WHERE p.category_id=? AND p.active=1 GROUP BY p.id ORDER BY p.id", (category_id,)
         ).fetchall()
     rows = [[InlineKeyboardButton(text=f'📁 {c["name"]}', callback_data=f'cat:{c["id"]}')] for c in children]
     rows += [[InlineKeyboardButton(
-        text=f'{p["name"]} · {p["price_rub"]} ₽ · {p["key_term"] or "Срок не указан"} · ' + (f'Осталось: {p["n"]}' if p["n"] > 0 else "Нет в наличии"),
+        text=f'{p["name"]} · {p["price_rub"]} ₽ · {p["key_term"] or "Срок не указан"} · ' + ("В наличии: ∞" if p["shadowcheat_api"] else (f'Осталось: {p["n"]}' if p["n"] > 0 else "Нет в наличии")),
         callback_data=f'item:{p["id"]}'
     )] for p in items]
     await call.message.answer(
@@ -990,7 +990,7 @@ async def choose_quantity(call: CallbackQuery):
         f"Товар: <b>{escape(product['name'])}</b>\n"
         f"Срок ключа: <b>{escape(product['key_term'] or 'Не указан')}</b>\n"
         f"Цена за 1 ключ: <b>{product['price_rub']} ₽</b>\n"
-        f"В наличии: <b>{stock}</b>\n\nВыберите количество:",
+        f"В наличии: <b>{'∞ (ShadowCheat API)' if product['shadowcheat_api'] else stock}</b>\n\nВыберите количество:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         parse_mode="HTML",
     )
