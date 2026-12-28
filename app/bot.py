@@ -23,6 +23,7 @@ bot = Bot(settings.bot_token)
 dp = Dispatcher()
 upload_mode = {}
 admin_input = {}
+quantity_input = {}
 
 
 def admin(uid: int) -> bool:
@@ -406,6 +407,26 @@ async def admin_catalog(message: Message):
 @dp.message(F.text)
 async def admin_text_input(message: Message):
     uid = message.from_user.id
+    if uid in quantity_input:
+        product_id = quantity_input.pop(uid)
+        try:
+            quantity = int(message.text.strip())
+            if quantity < 1 or quantity > 1000:
+                raise ValueError
+        except ValueError:
+            quantity_input[uid] = product_id
+            return await message.answer("Введите целое число от 1 до 1000 или /cancel.")
+        with db_conn() as db:
+            stock = db.execute(
+                "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
+                (product_id,),
+            ).fetchone()["n"]
+        if quantity > stock:
+            quantity_input[uid] = product_id
+            return await message.answer(
+                f"В наличии только {stock} ключей. Введите меньшее количество или /cancel."
+            )
+        return await create_purchase(message, uid, product_id, quantity)
     if not admin(uid):
         return
     if uid in upload_mode:
@@ -533,15 +554,52 @@ async def category(call: CallbackQuery):
 
 
 @dp.callback_query(F.data.startswith("item:"))
-async def purchase(call: CallbackQuery):
-    # Acknowledge immediately so Telegram does not leave the button spinning.
-    await call.answer("Оформляем заказ…")
+async def choose_quantity(call: CallbackQuery):
     try:
         product_id = int(call.data.split(":", 1)[1])
     except (ValueError, IndexError):
-        await call.message.answer("Не удалось определить товар. Откройте каталог и выберите его ещё раз.")
+        await call.answer("Не удалось определить товар.", show_alert=True)
         return
+    with db_conn() as db:
+        product = db.execute(
+            "SELECT p.id,p.name,p.price_rub,p.key_term,"
+            "(SELECT COUNT(*) FROM stock s WHERE s.product_id=p.id AND s.status='available') AS stock "
+            "FROM products p WHERE p.id=? AND p.active=1",
+            (product_id,),
+        ).fetchone()
+    if not product:
+        await call.answer("Товар больше недоступен.", show_alert=True)
+        return
+    stock = product["stock"]
+    if stock <= 0:
+        await call.answer("Ключи закончились. Ожидайте пополнения.", show_alert=True)
+        await call.message.answer("😕 Ключи этого товара закончились. Дождитесь пополнения.")
+        return
+    quantities = [n for n in (1, 2, 3, 5, 10) if n <= stock]
+    rows = [
+        [InlineKeyboardButton(
+            text=f"{n} ключ{'а' if n in (2,3,4) else 'ей' if n >= 5 else ''} · {product['price_rub'] * n} ₽",
+            callback_data=f"qty:{product_id}:{n}"
+        )]
+        for n in quantities
+    ]
+    rows.append([InlineKeyboardButton(text="✍️ Другое количество", callback_data=f"qtycustom:{product_id}")])
+    await call.message.answer(
+        "🔢 <b>ВЫБОР КОЛИЧЕСТВА</b>\n━━━━━━━━━━━━━━━━━━\n"
+        f"Товар: <b>{escape(product['name'])}</b>\n"
+        f"Срок ключа: <b>{escape(product['key_term'] or 'Не указан')}</b>\n"
+        f"Цена за 1 ключ: <b>{product['price_rub']} ₽</b>\n"
+        f"В наличии: <b>{stock}</b>\n\nВыберите количество:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        parse_mode="HTML",
+    )
+    await call.answer()
 
+
+async def create_purchase(message: Message, user_id: int, product_id: int, quantity: int):
+    if quantity < 1 or quantity > 1000:
+        await message.answer("Укажите количество от 1 до 1000.")
+        return
     order_id = "cs_" + uuid.uuid4().hex
     try:
         with db_conn() as db:
@@ -549,23 +607,27 @@ async def purchase(call: CallbackQuery):
                 "SELECT * FROM products WHERE id=? AND active=1", (product_id,)
             ).fetchone()
             if not product:
-                await call.message.answer("Этот товар больше недоступен. Обновите каталог.")
+                await message.answer("Этот товар больше недоступен. Обновите каталог.")
                 return
             stock_count = db.execute(
                 "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
                 (product_id,),
             ).fetchone()["n"]
-            if not stock_count:
-                await call.message.answer("😕 Ключи этого товара закончились. Дождитесь пополнения — товар снова появится в наличии.")
+            if stock_count < quantity:
+                await message.answer(
+                    f"😕 Недостаточно ключей. Сейчас в наличии: {stock_count}. "
+                    "Выберите меньшее количество или дождитесь пополнения."
+                )
                 return
             key_term = product["key_term"] if "key_term" in product.keys() else "Не указан"
+            total = product["price_rub"] * quantity
             db.execute(
-                "INSERT INTO orders(order_id,telegram_id,product_id,amount_rub,key_term) "
-                "VALUES(?,?,?,?,?)",
-                (order_id, call.from_user.id, product_id, product["price_rub"], key_term),
+                "INSERT INTO orders(order_id,telegram_id,product_id,amount_rub,key_term,quantity) "
+                "VALUES(?,?,?,?,?,?)",
+                (order_id, user_id, product_id, total, key_term, quantity),
             )
 
-        payment = await new_payment(order_id, product["price_rub"], product["name"])
+        payment = await new_payment(order_id, total, f"{product['name']} · {quantity} ключ(ей)")
         with db_conn() as db:
             db.execute(
                 "UPDATE orders SET payment_id=? WHERE order_id=?",
@@ -574,37 +636,80 @@ async def purchase(call: CallbackQuery):
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="💳 Перейти к оплате", url=payment["pay_url"])]
         ])
-        await call.message.answer(
-            "🧾 <b>ЗАКАЗ СОЗДАН</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
+        await message.answer(
+            "🧾 <b>ЗАКАЗ СОЗДАН</b>\n━━━━━━━━━━━━━━━━━━\n"
             f"Номер: <code>{order_id}</code>\n"
             f"Товар: <b>{escape(product['name'])}</b>\n"
-            f"Стоимость: <b>{product['price_rub']} ₽</b>\n"
+            f"Количество: <b>{quantity} шт.</b>\n"
+            f"Цена за ключ: <b>{product['price_rub']} ₽</b>\n"
+            f"Итого: <b>{total} ₽</b>\n"
             f"Срок ключа: <b>{escape(str(key_term))}</b>\n\n"
-            "Нажмите кнопку ниже для перехода к оплате. Ключ будет отправлен автоматически "
-            "после подтверждения платежа.",
+            "Нажмите кнопку ниже для оплаты. Все ключи будут отправлены "
+            "одним сообщением после подтверждения платежа.",
             reply_markup=keyboard,
             parse_mode="HTML",
         )
     except Exception:
-        logging.exception("Failed to create purchase for product_id=%s", product_id)
+        logging.exception("Failed to create purchase for product_id=%s quantity=%s", product_id, quantity)
         with db_conn() as db:
             db.execute(
-                "UPDATE orders SET status='payment_error' "
-                "WHERE order_id=? AND status='pending'",
+                "UPDATE orders SET status='payment_error' WHERE order_id=? AND status='pending'",
                 (order_id,),
             )
-        await call.message.answer(
-            "Не удалось создать заказ или платёж. Попробуйте ещё раз позже. "
-            "Если ошибка повторится, отправьте администратору последние строки логов Bothost."
+        await message.answer(
+            "Не удалось создать заказ или платёж. Попробуйте позже. "
+            "Если ошибка повторится, напишите администратору @kmcvc."
         )
+
+
+@dp.callback_query(F.data.startswith("qty:"))
+async def confirm_quantity(call: CallbackQuery):
+    try:
+        _, product_id, quantity = call.data.split(":")
+        product_id, quantity = int(product_id), int(quantity)
+    except (ValueError, IndexError):
+        await call.answer("Некорректное количество.", show_alert=True)
+        return
+    await call.answer("Создаём заказ…")
+    await create_purchase(call.message, call.from_user.id, product_id, quantity)
+
+
+@dp.callback_query(F.data.startswith("qtycustom:"))
+async def custom_quantity(call: CallbackQuery):
+    try:
+        product_id = int(call.data.split(":", 1)[1])
+    except ValueError:
+        await call.answer("Некорректный товар.", show_alert=True)
+        return
+    with db_conn() as db:
+        row = db.execute(
+            "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
+            (product_id,),
+        ).fetchone()
+    if row["n"] <= 0:
+        await call.answer("Ключи закончились.", show_alert=True)
+        return
+    quantity_input[call.from_user.id] = product_id
+    await call.message.answer(
+        f"Введите количество ключей числом от 1 до {min(row['n'], 1000)}. "
+        "Отправьте /cancel для отмены."
+    )
+    await call.answer()
+
+
+@dp.message(Command("cancel"))
+async def cancel_quantity(message: Message):
+    if quantity_input.pop(message.from_user.id, None) is not None:
+        await message.answer("Ввод количества отменён.")
+    else:
+        await message.answer("Нет активного действия для отмены.")
 
 
 @dp.callback_query(F.data == "orders")
 async def orders(call: CallbackQuery):
     with db_conn() as db:
         rows = db.execute(
-            "SELECT order_id,amount_rub,status FROM orders "
+            "SELECT order_id,amount_rub,status,quantity FROM orders "
             "WHERE telegram_id=? ORDER BY rowid DESC LIMIT 10",
             (call.from_user.id,),
         ).fetchall()
@@ -620,7 +725,7 @@ async def orders(call: CallbackQuery):
     }
     result_text = "\n".join(
         f'🧾 <code>{row["order_id"]}</code>\n'
-        f'💰 {row["amount_rub"]} ₽ · {status_names.get(row["status"], "Обрабатывается")}'
+        f'🔑 {row["quantity"] or 1} шт. · 💰 {row["amount_rub"]} ₽ · {status_names.get(row["status"], "Обрабатывается")}'
         for row in rows
     ) or "У вас пока нет заказов."
     await call.message.answer(
@@ -635,7 +740,7 @@ async def deliver_outbox():
         await asyncio.sleep(3)
         with db_conn() as db:
             rows = db.execute(
-                "SELECT outbox.*,orders.key_term FROM outbox "
+                "SELECT outbox.*,orders.key_term,orders.quantity FROM outbox "
                 "LEFT JOIN orders ON orders.order_id=outbox.order_id "
                 "WHERE outbox.sent=0 ORDER BY outbox.rowid LIMIT 20"
             ).fetchall()
@@ -645,8 +750,9 @@ async def deliver_outbox():
                     row["telegram_id"], (
                         "✅ <b>ОПЛАТА ПОДТВЕРЖДЕНА</b>\n"
                         "━━━━━━━━━━━━━━━━━━\n"
-                        "Ваш ключ:\n"
-                        f"<code>{row['key_value']}</code>\n\n"
+                        "Ваши ключи:\n"
+                        f"<code>{escape(str(row['key_value']))}</code>\n\n"
+                        f"🔢 Количество: <b>{row['quantity'] or 1}</b>\n"
                         f"⏳ Срок действия: <b>{row['key_term'] or 'Не указан'}</b>\n"
                         "Ключ выдан автоматически.\n\n📎 Чтобы получить файл, напишите: @kmcvc"
                     ), parse_mode="HTML"
