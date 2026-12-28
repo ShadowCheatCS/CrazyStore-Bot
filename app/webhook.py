@@ -326,13 +326,13 @@ async def rollypay_callback(request: Request):
         username = admin_purchase_notice["username"]
         buyer_label = f"@{escape(str(username))}" if username else f"ID <code>{admin_purchase_notice['telegram_id']}</code>"
         admin_message = (
-            "🛒 <b>НОВАЯ ПОКУПКА</b>\\n"
-            f"Товар: <b>{escape(str(admin_purchase_notice['product_name']))}</b>\\n"
-            f"Количество: <b>{admin_purchase_notice['quantity']} шт.</b>\\n"
-            f"Сумма: <b>{admin_purchase_notice['amount']} ₽</b>\\n"
-            f"Покупатель: {buyer_label}\\n"
-            f"Срок: <b>{escape(str(admin_purchase_notice['key_term'] or 'не указан'))}</b>\\n"
-            f"Выдача: <b>{admin_purchase_notice['source']}</b>\\n"
+            "🛒 <b>НОВАЯ ПОКУПКА</b>\n"
+            f"Товар: <b>{escape(str(admin_purchase_notice['product_name']))}</b>\n"
+            f"Количество: <b>{admin_purchase_notice['quantity']} шт.</b>\n"
+            f"Сумма: <b>{admin_purchase_notice['amount']} ₽</b>\n"
+            f"Покупатель: {buyer_label}\n"
+            f"Срок: <b>{escape(str(admin_purchase_notice['key_term'] or 'не указан'))}</b>\n"
+            f"Выдача: <b>{admin_purchase_notice['source']}</b>\n"
             f"Заказ: <code>{admin_purchase_notice['order_id']}</code>"
         )
         client = Bot(settings.bot_token)
