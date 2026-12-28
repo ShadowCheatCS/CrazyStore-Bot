@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from html import escape
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
@@ -126,6 +127,7 @@ async def admin_callbacks(call: CallbackQuery):
             f"⏳ Ожидают оплаты: <b>{pending}</b>\n\n"
             "Выберите действие:",
             reply_markup=admin_menu(),
+            parse_mode="HTML",
         )
     elif action == "categories":
         with db_conn() as db:
@@ -373,6 +375,7 @@ async def catalog(call: CallbackQuery):
         "🛍 <b>КАТАЛОГ</b>\n━━━━━━━━━━━━━━━━━━\nВыберите категорию:"
         if rows else "🛍 <b>КАТАЛОГ</b>\n━━━━━━━━━━━━━━━━━━\nПока здесь нет категорий.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,
+        parse_mode="HTML",
     )
     await call.answer()
 
@@ -446,12 +449,13 @@ async def purchase(call: CallbackQuery):
             "🧾 <b>ЗАКАЗ СОЗДАН</b>\n"
             "━━━━━━━━━━━━━━━━━━\n"
             f"Номер: <code>{order_id}</code>\n"
-            f"Товар: <b>{product['name']}</b>\n"
+            f"Товар: <b>{escape(product['name'])}</b>\n"
             f"Стоимость: <b>{product['price_rub']} ₽</b>\n"
             f"Срок ключа: <b>{product['key_term']}</b>\n\n"
             "Нажмите кнопку ниже для перехода к оплате. Ключ будет отправлен автоматически "
             "после подтверждения платежа.",
             reply_markup=keyboard,
+            parse_mode="HTML",
         )
     except Exception:
         with db_conn() as db:
