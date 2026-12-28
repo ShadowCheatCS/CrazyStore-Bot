@@ -20,19 +20,40 @@ if not settings.bot_token:
 bot = Bot(settings.bot_token)
 dp = Dispatcher()
 upload_mode = {}
+admin_input = {}
 
 
 def admin(uid: int) -> bool:
     return uid in settings.admin_ids
 
 
-def menu():
+def menu(uid: int):
+    rows = [
+        [InlineKeyboardButton(text="Каталог", callback_data="catalog")],
+        [InlineKeyboardButton(text="Мои заказы", callback_data="orders")],
+    ]
+    if admin(uid):
+        rows.append([InlineKeyboardButton(text="⚙️ Админ-панель", callback_data="admin:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_menu():
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="Каталог", callback_data="catalog")],
-            [InlineKeyboardButton(text="Мои заказы", callback_data="orders")],
+            [InlineKeyboardButton(text="📂 Категории", callback_data="admin:categories"),
+             InlineKeyboardButton(text="📦 Товары и остатки", callback_data="admin:products")],
+            [InlineKeyboardButton(text="➕ Добавить категорию", callback_data="admin:addcat")],
+            [InlineKeyboardButton(text="➕ Добавить товар", callback_data="admin:addproduct")],
+            [InlineKeyboardButton(text="🔑 Загрузить ключи", callback_data="admin:addkeys")],
+            [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="admin:back")],
         ]
     )
+
+
+def admin_back():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ В админ-панель", callback_data="admin:home")]
+    ])
 
 
 @dp.message(CommandStart())
@@ -43,19 +64,69 @@ async def start(message: Message):
             "ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username",
             (message.from_user.id, message.from_user.username or ""),
         )
-    await message.answer("Добро пожаловать в CrazyStore.", reply_markup=menu())
+    await message.answer("Добро пожаловать в CrazyStore.", reply_markup=menu(message.from_user.id))
 
 
 @dp.message(Command("admin"))
 async def admin_help(message: Message):
     if not admin(message.from_user.id):
         return
-    await message.answer(
-        "/addcat Название\n"
-        "/addproduct ID_категории | Название | Цена_руб\n"
-        "/addkeys ID_товара — затем пришлите ключи по одному на строку\n"
-        "/catalog_admin"
-    )
+    await message.answer("Панель управления CrazyStore:", reply_markup=admin_menu())
+
+
+@dp.callback_query(F.data.startswith("admin:"))
+async def admin_callbacks(call: CallbackQuery):
+    if not admin(call.from_user.id):
+        await call.answer("Нет доступа.", show_alert=True)
+        return
+
+    action = call.data.split(":", 1)[1]
+    if action == "home":
+        with db_conn() as db:
+            cats = db.execute("SELECT COUNT(*) AS n FROM categories WHERE active=1").fetchone()["n"]
+            products = db.execute("SELECT COUNT(*) AS n FROM products WHERE active=1").fetchone()["n"]
+            stock = db.execute("SELECT COUNT(*) AS n FROM stock WHERE status='available'").fetchone()["n"]
+            pending = db.execute("SELECT COUNT(*) AS n FROM orders WHERE status='pending'").fetchone()["n"]
+        await call.message.edit_text(
+            "⚙️ Админ-панель CrazyStore\n\n"
+            f"Категорий: {cats}\nТоваров: {products}\nКлючей в наличии: {stock}\n"
+            f"Ожидают оплаты: {pending}",
+            reply_markup=admin_menu(),
+        )
+    elif action == "categories":
+        with db_conn() as db:
+            rows = db.execute("SELECT id,name,active FROM categories ORDER BY id DESC").fetchall()
+        text = "\n".join(
+            f'#{r["id"]} — {r["name"]} ({"активна" if r["active"] else "выключена"})'
+            for r in rows
+        ) or "Категорий пока нет."
+        await call.message.edit_text("📂 Категории\n\n" + text, reply_markup=admin_back())
+    elif action == "products":
+        with db_conn() as db:
+            rows = db.execute(
+                "SELECT p.id,p.category_id,p.name,p.price_rub,p.active,"
+                "SUM(CASE WHEN s.status='available' THEN 1 ELSE 0 END) AS stock "
+                "FROM products p LEFT JOIN stock s ON s.product_id=p.id "
+                "GROUP BY p.id ORDER BY p.id DESC"
+            ).fetchall()
+        text = "\n".join(
+            f'#{r["id"]} — {r["name"]}; кат. {r["category_id"]}; '
+            f'{r["price_rub"]} ₽; ключей: {r["stock"] or 0}; '
+            f'{"активен" if r["active"] else "выключен"}'
+            for r in rows
+        ) or "Товаров пока нет."
+        await call.message.edit_text("📦 Товары и остатки\n\n" + text, reply_markup=admin_back())
+    elif action in {"addcat", "addproduct", "addkeys"}:
+        admin_input[call.from_user.id] = action
+        prompts = {
+            "addcat": "Отправьте название новой категории одним сообщением.",
+            "addproduct": "Отправьте данные товара в формате:\nID_категории | Название | Цена_в_рублях",
+            "addkeys": "Отправьте ID товара. Следующим сообщением пришлите ключи — каждый с новой строки.",
+        }
+        await call.message.answer(prompts[action], reply_markup=admin_back())
+    elif action == "back":
+        await call.message.answer("Главное меню:", reply_markup=menu(call.from_user.id))
+    await call.answer()
 
 
 @dp.message(Command("addcat"))
@@ -75,26 +146,30 @@ async def add_category(message: Message):
 async def add_product(message: Message):
     if not admin(message.from_user.id):
         return
+    await create_product(message, message.text.partition(" ")[2])
+
+
+async def create_product(message: Message, raw: str):
     try:
-        cat, name, price = [value.strip() for value in message.text.partition(" ")[2].split("|")]
+        cat, name, price = [value.strip() for value in raw.split("|", 2)]
+        category_id = int(cat)
         price = int(price)
         if not name or price <= 0:
             raise ValueError
         with db_conn() as db:
             exists = db.execute(
-                "SELECT id FROM categories WHERE id=? AND active=1",
-                (int(cat),),
+                "SELECT id FROM categories WHERE id=? AND active=1", (category_id,)
             ).fetchone()
             if not exists:
                 return await message.answer("Активная категория с таким ID не найдена.")
             cur = db.execute(
                 "INSERT INTO products(category_id,name,price_rub) VALUES(?,?,?)",
-                (int(cat), name, price),
+                (category_id, name, price),
             )
             product_id = cur.lastrowid
         await message.answer(f"Товар добавлен. ID: {product_id}")
     except (ValueError, TypeError):
-        await message.answer("Формат: /addproduct ID_категории | Название | Цена_руб")
+        await message.answer("Формат: ID_категории | Название | Цена_в_рублях")
 
 
 @dp.message(Command("addkeys"))
@@ -105,6 +180,10 @@ async def add_keys(message: Message):
         product_id = int(message.text.partition(" ")[2].strip())
     except ValueError:
         return await message.answer("Формат: /addkeys ID_товара")
+    await begin_key_upload(message, product_id)
+
+
+async def begin_key_upload(message: Message, product_id: int):
     with db_conn() as db:
         exists = db.execute("SELECT id FROM products WHERE id=?", (product_id,)).fetchone()
     if not exists:
@@ -135,18 +214,38 @@ async def admin_catalog(message: Message):
 
 
 @dp.message(F.text)
-async def keys_text(message: Message):
+async def admin_text_input(message: Message):
     uid = message.from_user.id
-    if not admin(uid) or uid not in upload_mode:
+    if not admin(uid):
         return
-    product_id = upload_mode.pop(uid)
-    values = [value.strip() for value in message.text.splitlines() if value.strip()]
-    with db_conn() as db:
-        db.executemany(
-            "INSERT OR IGNORE INTO stock(product_id,key_value) VALUES(?,?)",
-            [(product_id, value) for value in values],
-        )
-    await message.answer(f"Обработано строк: {len(values)}")
+    if uid in upload_mode:
+        product_id = upload_mode.pop(uid)
+        values = [value.strip() for value in message.text.splitlines() if value.strip()]
+        if not values:
+            return await message.answer("Не найдено ни одного ключа.")
+        with db_conn() as db:
+            db.executemany(
+                "INSERT OR IGNORE INTO stock(product_id,key_value) VALUES(?,?)",
+                [(product_id, value) for value in values],
+            )
+        return await message.answer(f"Загрузка завершена. Строк обработано: {len(values)}")
+    action = admin_input.pop(uid, None)
+    if action == "addcat":
+        name = message.text.strip()
+        if not name:
+            return await message.answer("Название не может быть пустым.")
+        with db_conn() as db:
+            cur = db.execute("INSERT INTO categories(name) VALUES(?)", (name,))
+        return await message.answer(f"Категория создана. ID: {cur.lastrowid}")
+    if action == "addproduct":
+        return await create_product(message, message.text.strip())
+    if action == "addkeys":
+        try:
+            product_id = int(message.text.strip())
+        except ValueError:
+            admin_input[uid] = "addkeys"
+            return await message.answer("Нужен числовой ID товара. Попробуйте ещё раз.")
+        return await begin_key_upload(message, product_id)
 
 
 @dp.callback_query(F.data == "catalog")
@@ -183,14 +282,11 @@ async def category(call: CallbackQuery):
             (category_id,),
         ).fetchall()
     rows = [
-        [
-            InlineKeyboardButton(
-                text=f'{p["name"]} — {p["price_rub"]} ₽',
-                callback_data=f'item:{p["id"]}',
-            )
-        ]
-        for p in items
-        if p["n"] > 0
+        [InlineKeyboardButton(
+            text=f'{p["name"]} — {p["price_rub"]} ₽',
+            callback_data=f'item:{p["id"]}',
+        )]
+        for p in items if p["n"] > 0
     ]
     await call.message.answer(
         "Выберите товар:" if rows else "Нет товаров в наличии.",
@@ -210,8 +306,7 @@ async def purchase(call: CallbackQuery):
     order_id = "cs_" + uuid.uuid4().hex
     with db_conn() as db:
         product = db.execute(
-            "SELECT * FROM products WHERE id=? AND active=1",
-            (product_id,),
+            "SELECT * FROM products WHERE id=? AND active=1", (product_id,)
         ).fetchone()
         stock_count = db.execute(
             "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
@@ -229,14 +324,11 @@ async def purchase(call: CallbackQuery):
         payment = await new_payment(order_id, product["price_rub"], product["name"])
         with db_conn() as db:
             db.execute(
-                "UPDATE orders SET payment_id=? WHERE order_id=?",
-                (payment["payment_id"], order_id),
+                "UPDATE orders SET payment_id=? WHERE order_id=?", (payment["payment_id"], order_id)
             )
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="Оплатить через RollyPay", url=payment["pay_url"])]
-            ]
-        )
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Оплатить через RollyPay", url=payment["pay_url"])]
+        ])
         await call.message.answer(
             f'Заказ {order_id}\nСумма: {product["price_rub"]} ₽\n'
             "После подтверждения оплаты ключ придёт сюда.",
@@ -244,10 +336,7 @@ async def purchase(call: CallbackQuery):
         )
     except Exception:
         with db_conn() as db:
-            db.execute(
-                "UPDATE orders SET status='payment_error' WHERE order_id=?",
-                (order_id,),
-            )
+            db.execute("UPDATE orders SET status='payment_error' WHERE order_id=?", (order_id,))
         await call.message.answer(
             "Не удалось создать платёж. Проверьте настройки RollyPay или попробуйте позже."
         )
@@ -263,8 +352,7 @@ async def orders(call: CallbackQuery):
             (call.from_user.id,),
         ).fetchall()
     result_text = "\n".join(
-        f'{row["order_id"]} — {row["amount_rub"]} ₽ — {row["status"]}'
-        for row in rows
+        f'{row["order_id"]} — {row["amount_rub"]} ₽ — {row["status"]}' for row in rows
     ) or "Заказов пока нет."
     await call.message.answer(result_text)
     await call.answer()
@@ -274,22 +362,15 @@ async def deliver_outbox():
     while True:
         await asyncio.sleep(3)
         with db_conn() as db:
-            rows = db.execute(
-                "SELECT * FROM outbox WHERE sent=0 ORDER BY rowid LIMIT 20"
-            ).fetchall()
+            rows = db.execute("SELECT * FROM outbox WHERE sent=0 ORDER BY rowid LIMIT 20").fetchall()
         for row in rows:
             try:
                 await bot.send_message(
-                    row["telegram_id"],
-                    f'Оплата подтверждена. Ваш ключ:\n{row["key_value"]}',
+                    row["telegram_id"], f'Оплата подтверждена. Ваш ключ:\n{row["key_value"]}'
                 )
                 with db_conn() as db:
-                    db.execute(
-                        "UPDATE outbox SET sent=1 WHERE order_id=?",
-                        (row["order_id"],),
-                    )
+                    db.execute("UPDATE outbox SET sent=1 WHERE order_id=?", (row["order_id"],))
             except Exception:
-                # Leave the item pending; it will be retried on the next pass.
                 continue
 
 
