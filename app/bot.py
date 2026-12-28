@@ -37,8 +37,6 @@ def menu(uid: int):
         [InlineKeyboardButton(text="📦 Мои заказы", callback_data="orders")],
         [InlineKeyboardButton(text="👤 Профиль", callback_data="profile")],
         [InlineKeyboardButton(text="⭐ Избранное", callback_data="favorites")],
-        [InlineKeyboardButton(text="👤 Профиль", callback_data="profile")],
-        [InlineKeyboardButton(text="⭐ Избранное", callback_data="favorites")],
     ]
     if admin(uid):
         rows.append([InlineKeyboardButton(text="⚙️ Панель управления", callback_data="admin:home")])
