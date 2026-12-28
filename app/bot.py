@@ -235,7 +235,7 @@ async def admin_callbacks(call: CallbackQuery):
                 for row in products
             ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
             await call.message.answer(
-                "🗑 <b>УДАЛЕНИЕ КЛЮЧЕЙ</b>\\nВыберите товар и срок:",
+                "🗑 <b>УДАЛЕНИЕ КЛЮЧЕЙ</b>\nВыберите товар и срок:",
                 reply_markup=keyboard, parse_mode="HTML"
             )
     elif action.startswith("removekeyproduct:"):
@@ -268,7 +268,7 @@ async def admin_callbacks(call: CallbackQuery):
             ] + [[InlineKeyboardButton(text="⬅️ К товарам", callback_data="admin:removekeys")]])
             await call.message.answer(
                 f'Выберите ключ для удаления: <b>{escape(product["name"])}</b> · '
-                f'<b>{escape(product["key_term"] or "Срок не указан")}</b>\\n'
+                f'<b>{escape(product["key_term"] or "Срок не указан")}</b>\n'
                 f'Показаны первые {len(keys)} доступных ключей.',
                 reply_markup=keyboard, parse_mode="HTML"
             )
@@ -523,9 +523,9 @@ async def category(call: CallbackQuery):
         for p in items
     ]
     await call.message.answer(
-        "📦 <b>ТОВАРЫ КАТЕГОРИИ</b>\\n━━━━━━━━━━━━━━━━━━\\n"
+        "📦 <b>ТОВАРЫ КАТЕГОРИИ</b>\n━━━━━━━━━━━━━━━━━━\n"
         "Выберите товар. Количество ключей указано на кнопке:"
-        if rows else "📦 <b>ТОВАРЫ</b>\\n━━━━━━━━━━━━━━━━━━\\nВ этой категории пока нет товаров.",
+        if rows else "📦 <b>ТОВАРЫ</b>\n━━━━━━━━━━━━━━━━━━\nВ этой категории пока нет товаров.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,
         parse_mode="HTML",
     )
@@ -648,7 +648,7 @@ async def deliver_outbox():
                         "Ваш ключ:\n"
                         f"<code>{row['key_value']}</code>\n\n"
                         f"⏳ Срок действия: <b>{row['key_term'] or 'Не указан'}</b>\n"
-                        "Спасибо за покупку!\\n\\n📎 Чтобы получить файл, напишите: @kmcvc"
+                        "Ключ выдан автоматически.\n\n📎 Чтобы получить файл, напишите: @kmcvc"
                     ), parse_mode="HTML"
                 )
                 with db_conn() as db:
