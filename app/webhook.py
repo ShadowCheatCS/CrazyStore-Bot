@@ -201,14 +201,11 @@ async def rollypay_callback(request: Request):
                         external_job = {"error": "Проверьте API-токен, срок товара (1/7/14/30/60 дней) и количество (до 100).",
                                         "telegram_id": order["telegram_id"], "order_id": order_id}
                     else:
-                        db.execute(
+                        inserted = db.execute(
                             "INSERT OR IGNORE INTO external_orders(order_id,status) VALUES(?, 'processing')",
                             (order_id,)
-                        )
-                        reserved = db.execute(
-                            "SELECT status FROM external_orders WHERE order_id=?", (order_id,)
-                        ).fetchone()
-                        if reserved and reserved["status"] == "processing":
+                        ).rowcount
+                        if inserted == 1:
                             db.execute("UPDATE orders SET status='external_processing' WHERE order_id=?", (order_id,))
                             external_job = {
                                 "order_id": order_id, "product_id": order["product_id"],
@@ -219,21 +216,48 @@ async def rollypay_callback(request: Request):
                 else:
                     quantity = max(1, int(order["quantity"] or 1))
                     items = db.execute(
-                    "SELECT id,key_value FROM stock "
-                    "WHERE product_id=? AND status='available' ORDER BY id LIMIT ?",
-                    (order["product_id"], quantity),
-                ).fetchall()
-                if len(items) == quantity:
-                    ids = [item["id"] for item in items]
-                    placeholders = ",".join("?" for _ in ids)
-                    updated = db.execute(
-                        f"UPDATE stock SET status='sold',order_id=? "
-                        f"WHERE status='available' AND id IN ({placeholders})",
-                        [order_id, *ids],
-                    ).rowcount
-                    if updated == quantity:
+                        "SELECT id,key_value FROM stock "
+                        "WHERE product_id=? AND status='available' ORDER BY id LIMIT ?",
+                        (order["product_id"], quantity),
+                    ).fetchall()
+                    if len(items) == quantity:
+                        ids = [item["id"] for item in items]
+                        placeholders = ",".join("?" for _ in ids)
+                        updated = db.execute(
+                            f"UPDATE stock SET status='sold',order_id=? "
+                            f"WHERE status='available' AND id IN ({placeholders})",
+                            [order_id, *ids],
+                        ).rowcount
+                        if updated == quantity:
+                            db.execute(
+                                "UPDATE orders SET status='paid' WHERE order_id=?",
+                                (order_id,),
+                            )
+                            promo_use = db.execute(
+                                "SELECT code FROM promo_uses WHERE order_id=? AND redeemed=0",
+                                (order_id,),
+                            ).fetchone()
+                            if promo_use:
+                                db.execute(
+                                    "UPDATE promo_codes SET used_count=used_count+1 WHERE code=?",
+                                    (promo_use["code"],),
+                                )
+                                db.execute(
+                                    "UPDATE promo_uses SET redeemed=1 WHERE order_id=? AND redeemed=0",
+                                    (order_id,),
+                                )
+                            combined_keys = "\\n".join(item["key_value"] for item in items)
+                            db.execute(
+                                "INSERT OR IGNORE INTO outbox(order_id,telegram_id,key_value) VALUES(?,?,?)",
+                                (order_id, order["telegram_id"], combined_keys),
+                            )
+                    else:
+                        logging.error(
+                            "Payment confirmed but insufficient stock: order_id=%s product_id=%s requested=%s available=%s",
+                            order_id, order["product_id"], quantity, len(items)
+                        )
                         db.execute(
-                            "UPDATE orders SET status='paid' WHERE order_id=?",
+                            "UPDATE orders SET status='paid_no_stock' WHERE order_id=?",
                             (order_id,),
                         )
                         promo_use = db.execute(
@@ -249,33 +273,6 @@ async def rollypay_callback(request: Request):
                                 "UPDATE promo_uses SET redeemed=1 WHERE order_id=? AND redeemed=0",
                                 (order_id,),
                             )
-                        combined_keys = "\n".join(item["key_value"] for item in items)
-                        db.execute(
-                            "INSERT OR IGNORE INTO outbox(order_id,telegram_id,key_value) VALUES(?,?,?)",
-                            (order_id, order["telegram_id"], combined_keys),
-                        )
-                else:
-                    logging.error(
-                        "Payment confirmed but insufficient stock: order_id=%s product_id=%s requested=%s available=%s",
-                        order_id, order["product_id"], quantity, len(items)
-                    )
-                    db.execute(
-                        "UPDATE orders SET status='paid_no_stock' WHERE order_id=?",
-                        (order_id,),
-                    )
-                    promo_use = db.execute(
-                        "SELECT code FROM promo_uses WHERE order_id=? AND redeemed=0",
-                        (order_id,),
-                    ).fetchone()
-                    if promo_use:
-                        db.execute(
-                            "UPDATE promo_codes SET used_count=used_count+1 WHERE code=?",
-                            (promo_use["code"],),
-                        )
-                        db.execute(
-                            "UPDATE promo_uses SET redeemed=1 WHERE order_id=? AND redeemed=0",
-                            (order_id,),
-                        )
 
         elif status in ("refunded", "chargeback"):
             db.execute(
