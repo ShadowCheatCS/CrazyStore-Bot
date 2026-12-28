@@ -124,14 +124,14 @@ async def admin_callbacks(call: CallbackQuery):
     elif action == "products":
         with db_conn() as db:
             rows = db.execute(
-                "SELECT p.id,p.category_id,p.name,p.price_rub,p.active,"
+                "SELECT p.id,p.category_id,p.name,p.price_rub,p.key_term,p.active,"
                 "SUM(CASE WHEN s.status='available' THEN 1 ELSE 0 END) AS stock "
                 "FROM products p LEFT JOIN stock s ON s.product_id=p.id "
                 "GROUP BY p.id ORDER BY p.id DESC"
             ).fetchall()
         text = "\n".join(
             f'#{r["id"]} — {r["name"]}; кат. {r["category_id"]}; '
-            f'{r["price_rub"]} ₽; ключей: {r["stock"] or 0}; '
+            f'{r["price_rub"]} ₽; срок: {r["key_term"]}; ключей: {r["stock"] or 0}; '
             f'{"активен" if r["active"] else "выключен"}'
             for r in rows
         ) or "Товаров пока нет."
@@ -304,15 +304,26 @@ async def admin_text_input(message: Message):
                 raise ValueError
         except ValueError:
             return await message.answer("Цена должна быть положительным целым числом. Введите цену ещё раз:")
+        action["price"] = price
+        action["step"] = "product_term"
+        admin_input[uid] = action
+        return await message.answer(
+            "Укажите срок действия ключа (например: 1 день, 7 дней, 30 дней, 1 год или Бессрочно):"
+        )
+    if isinstance(action, dict) and action.get("step") == "product_term":
+        term = message.text.strip()
+        if not term or len(term) > 40:
+            return await message.answer("Введите срок до 40 символов, например: 30 дней или Бессрочно.")
         with db_conn() as db:
             cur = db.execute(
-                "INSERT INTO products(category_id,name,price_rub) VALUES(?,?,?)",
-                (action["category_id"], action["name"], price),
+                "INSERT INTO products(category_id,name,price_rub,key_term) VALUES(?,?,?,?)",
+                (action["category_id"], action["name"], action["price"], term),
             )
             product_id = cur.lastrowid
         admin_input.pop(uid, None)
         return await message.answer(
-            f"✅ Товар «{action['name']}» создан.\nID: {product_id}\nЦена: {price} ₽",
+            f"✅ Товар «{action['name']}» создан.\nID: {product_id}\n"
+            f"Цена: {action['price']} ₽\nСрок ключа: {term}",
             reply_markup=admin_back(),
         )
     action = admin_input.pop(uid, None)
