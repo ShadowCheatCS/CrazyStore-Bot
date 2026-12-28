@@ -148,12 +148,16 @@ async def admin_callbacks(call: CallbackQuery):
         )
     elif action == "categories":
         with db_conn() as db:
-            rows = db.execute("SELECT id,name,active FROM categories ORDER BY id DESC").fetchall()
-        text = "\n".join(
-            f'#{r["id"]} — {r["name"]} ({"активна" if r["active"] else "выключена"})'
-            for r in rows
-        ) or "Категорий пока нет."
-        await call.message.edit_text("📂 Категории\n\n" + text, reply_markup=admin_back())
+            rows = db.execute("SELECT id,name,active,parent_id FROM categories ORDER BY id DESC").fetchall()
+        lines = [f'#{r["id"]} — {"↳ " if r["parent_id"] else ""}{r["name"]} ({"активна" if r["active"] else "удалена"})' for r in rows]
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f'🗑 {r["name"]}', callback_data=f'admin:delcat:{r["id"]}')]
+            for r in rows if r["active"]
+        ] + [
+            [InlineKeyboardButton(text="➕ Добавить подкатегорию", callback_data="admin:addsubcat")],
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]
+        ])
+        await call.message.edit_text("📂 Категории и подкатегории\\n\\n" + ("\\n".join(lines) or "Категорий пока нет."), reply_markup=kb)
     elif action == "products":
         with db_conn() as db:
             rows = db.execute(
@@ -168,8 +172,12 @@ async def admin_callbacks(call: CallbackQuery):
             f'{"активен" if r["active"] else "выключен"}'
             for r in rows
         ) or "Товаров пока нет."
-        await call.message.edit_text("📦 Товары и остатки\n\n" + text, reply_markup=admin_back())
-    elif action == "shadowcheat":
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f'🗑 {r["name"]}', callback_data=f'admin:delproduct:{r["id"]}')]
+            for r in rows if r["active"]
+        ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
+        await call.message.edit_text("📦 Товары и остатки\\n\\n" + text, reply_markup=kb)
+        elif action == "shadowcheat":
         with db_conn() as db:
             token_row = db.execute("SELECT setting_value FROM app_settings WHERE setting_key='shadowcheat_token'").fetchone()
             products = db.execute("SELECT id,name,key_term,shadowcheat_api FROM products WHERE active=1 ORDER BY name").fetchall()
@@ -297,8 +305,68 @@ async def admin_callbacks(call: CallbackQuery):
         lines = [f'{r["code"]}: -{r["discount_percent"]}%, {r["used_count"]}/{r["max_uses"] or "без лимита"}' for r in rows]
         await call.message.answer(("🎟 Промокоды\n" + "\n".join(lines) if lines else "Промокодов пока нет.") + "\nСоздать: /addpromo КОД ПРОЦЕНТЫ ЛИМИТ")
     elif action == "addcat":
-        admin_input[call.from_user.id] = "addcat"
-        await call.message.answer("Введите название новой категории.", reply_markup=admin_back())
+        admin_input[call.from_user.id] = {"step": "category_name", "parent_id": None}
+        await call.message.answer("Введите название корневой категории.", reply_markup=admin_back())
+    elif action == "addsubcat":
+        with db_conn() as db:
+            parents = db.execute("SELECT id,name FROM categories WHERE active=1 ORDER BY name").fetchall()
+        if not parents:
+            await call.message.answer("Сначала создайте корневую категорию.", reply_markup=admin_back())
+        else:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=row["name"], callback_data=f'admin:subcatparent:{row["id"]}')]
+                for row in parents
+            ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:categories")]])
+            await call.message.answer("Выберите родительскую категорию:", reply_markup=kb)
+    elif action.startswith("subcatparent:"):
+        try:
+            parent_id = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректная категория.", show_alert=True)
+            return
+        with db_conn() as db:
+            parent = db.execute("SELECT id FROM categories WHERE id=? AND active=1", (parent_id,)).fetchone()
+        if not parent:
+            await call.answer("Категория не найдена.", show_alert=True)
+            return
+        admin_input[call.from_user.id] = {"step": "category_name", "parent_id": parent_id}
+        await call.message.answer("Введите название подкатегории:", reply_markup=admin_back())
+    elif action.startswith("delcat:"):
+        try:
+            cid = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректная категория.", show_alert=True)
+            return
+        with db_conn() as db:
+            exists = db.execute("SELECT id FROM categories WHERE id=? AND active=1", (cid,)).fetchone()
+            if not exists:
+                await call.answer("Категория уже удалена.", show_alert=True)
+                return
+            db.execute("""WITH RECURSIVE tree(id) AS (
+                SELECT id FROM categories WHERE id=?
+                UNION ALL SELECT c.id FROM categories c JOIN tree t ON c.parent_id=t.id
+            ) UPDATE categories SET active=0 WHERE id IN (SELECT id FROM tree)""", (cid,))
+            db.execute("""UPDATE products SET active=0 WHERE category_id IN (
+                WITH RECURSIVE tree(id) AS (
+                    SELECT id FROM categories WHERE id=?
+                    UNION ALL SELECT c.id FROM categories c JOIN tree t ON c.parent_id=t.id
+                ) SELECT id FROM tree
+            )""", (cid,))
+        await call.answer("Удалено.")
+        await call.message.answer("Категория, её подкатегории и товары скрыты из каталога. История заказов сохранена.", reply_markup=admin_back())
+    elif action.startswith("delproduct:"):
+        try:
+            pid = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректный товар.", show_alert=True)
+            return
+        with db_conn() as db:
+            cur = db.execute("UPDATE products SET active=0 WHERE id=? AND active=1", (pid,))
+        if not cur.rowcount:
+            await call.answer("Товар уже удалён.", show_alert=True)
+            return
+        await call.answer("Товар удалён.")
+        await call.message.answer("Товар скрыт из каталога. Ключи и история заказов сохранены.", reply_markup=admin_back())
     elif action == "addproduct":
         with db_conn() as db:
             categories = db.execute(
@@ -796,6 +864,14 @@ async def admin_text_input(message: Message):
             reply_markup=admin_back(),
         )
     action = admin_input.pop(uid, None)
+    if isinstance(action, dict) and action.get("step") == "category_name":
+        name = message.text.strip()
+        if not name or len(name) > 60:
+            admin_input[uid] = action
+            return await message.answer("Название должно содержать от 1 до 60 символов.")
+        with db_conn() as db:
+            cur = db.execute("INSERT INTO categories(name,parent_id) VALUES(?,?)", (name, action.get("parent_id")))
+        return await message.answer(f"Категория создана. ID: {cur.lastrowid}", reply_markup=admin_back())
     if action == "addcat":
         name = message.text.strip()
         if not name:
@@ -841,31 +917,25 @@ async def category(call: CallbackQuery):
         await call.answer("Некорректная категория.", show_alert=True)
         return
     with db_conn() as db:
+        cat = db.execute("SELECT id,name FROM categories WHERE id=? AND active=1", (category_id,)).fetchone()
+        if not cat:
+            await call.answer("Категория недоступна.", show_alert=True)
+            return
+        children = db.execute("SELECT id,name FROM categories WHERE parent_id=? AND active=1 ORDER BY name", (category_id,)).fetchall()
         items = db.execute(
             "SELECT p.id,p.name,p.price_rub,p.key_term,COUNT(s.id) AS n "
-            "FROM products p LEFT JOIN stock s "
-            "ON s.product_id=p.id AND s.status='available' "
-            "WHERE p.category_id=? AND p.active=1 "
-            "GROUP BY p.id ORDER BY p.id",
-            (category_id,),
+            "FROM products p LEFT JOIN stock s ON s.product_id=p.id AND s.status='available' "
+            "WHERE p.category_id=? AND p.active=1 GROUP BY p.id ORDER BY p.id", (category_id,)
         ).fetchall()
-    rows = [
-        [InlineKeyboardButton(
-            text=(
-                f'{p["name"]} · {p["price_rub"]} ₽ · '
-                f'{p["key_term"] or "Срок не указан"} · '
-                + (f'Осталось: {p["n"]}' if p["n"] > 0 else "Нет в наличии")
-            ),
-            callback_data=f'item:{p["id"]}',
-        )]
-        for p in items
-    ]
+    rows = [[InlineKeyboardButton(text=f'📁 {c["name"]}', callback_data=f'cat:{c["id"]}')] for c in children]
+    rows += [[InlineKeyboardButton(
+        text=f'{p["name"]} · {p["price_rub"]} ₽ · {p["key_term"] or "Срок не указан"} · ' + (f'Осталось: {p["n"]}' if p["n"] > 0 else "Нет в наличии"),
+        callback_data=f'item:{p["id"]}'
+    )] for p in items]
     await call.message.answer(
-        "📦 <b>ТОВАРЫ КАТЕГОРИИ</b>\n━━━━━━━━━━━━━━━━━━\n"
-        "Выберите товар. Количество ключей указано на кнопке:"
-        if rows else "📦 <b>ТОВАРЫ</b>\n━━━━━━━━━━━━━━━━━━\nВ этой категории пока нет товаров.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,
-        parse_mode="HTML",
+        f'📂 <b>{escape(cat["name"])}</b>\\n━━━━━━━━━━━━━━━━━━\\nВыберите вложенную категорию или товар:'
+        if rows else f'📂 <b>{escape(cat["name"])}</b>\\nВ этой категории пока пусто.',
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None, parse_mode="HTML"
     )
     await call.answer()
 
