@@ -544,10 +544,10 @@ async def admin_text_input(message: Message):
                     db.execute("UPDATE products SET channel_id=NULL WHERE id=?", (state["pid"],))
                 return await message.answer("Привязка канала удалена.", reply_markup=admin_back())
             channel_ref = raw.strip()
-            match = re.fullmatch(r"(?:https?://)?(?:www\\.)?t\\.me/([A-Za-z0-9_]{5,})/?", channel_ref)
+            match = re.fullmatch(r"(?:https?://)?(?:www\.)?t\.me/([A-Za-z0-9_]{5,})/?", channel_ref)
             if match:
                 channel_ref = "@" + match.group(1)
-            if not (channel_ref.startswith("@") or re.fullmatch(r"-100\\d{5,}", channel_ref)):
+            if not (channel_ref.startswith("@") or re.fullmatch(r"-100\d{5,}", channel_ref)):
                 feature_input[uid] = state
                 return await message.answer(
                     "Не удалось распознать канал. Пришлите публичную ссылку t.me/имя или числовой ID приватного канала."
