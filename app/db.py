@@ -68,3 +68,10 @@ def init_db():
             CREATE INDEX IF NOT EXISTS orders_user ON orders(telegram_id, created_at);
             """
         )
+        # Additive migrations for existing persistent SQLite databases.
+        product_columns = {row["name"] for row in db.execute("PRAGMA table_info(products)").fetchall()}
+        if "key_term" not in product_columns:
+            db.execute("ALTER TABLE products ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
+        order_columns = {row["name"] for row in db.execute("PRAGMA table_info(orders)").fetchall()}
+        if "key_term" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
