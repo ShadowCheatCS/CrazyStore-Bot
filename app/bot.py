@@ -47,6 +47,7 @@ def admin_menu():
             [InlineKeyboardButton(text="➕ Добавить категорию", callback_data="admin:addcat")],
             [InlineKeyboardButton(text="➕ Добавить товар", callback_data="admin:addproduct")],
             [InlineKeyboardButton(text="🔑 Загрузить ключи", callback_data="admin:addkeys")],
+            [InlineKeyboardButton(text="🗑 Удалить ключи", callback_data="admin:removekeys")],
             [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="admin:back")],
         ]
     )
@@ -215,6 +216,79 @@ async def admin_callbacks(call: CallbackQuery):
                 reply_markup=keyboard,
                 parse_mode="HTML",
             )
+    elif action == "removekeys":
+        with db_conn() as db:
+            products = db.execute(
+                "SELECT p.id,p.name,p.key_term,COUNT(s.id) AS stock "
+                "FROM products p LEFT JOIN stock s "
+                "ON s.product_id=p.id AND s.status='available' "
+                "WHERE p.active=1 GROUP BY p.id ORDER BY p.name"
+            ).fetchall()
+        if not products:
+            await call.message.answer("Активных товаров пока нет.", reply_markup=admin_back())
+        else:
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=f'{row["name"]} · {row["key_term"] or "Срок не указан"} · {row["stock"]} шт.',
+                    callback_data=f'admin:removekeyproduct:{row["id"]}'
+                )]
+                for row in products
+            ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
+            await call.message.answer(
+                "🗑 <b>УДАЛЕНИЕ КЛЮЧЕЙ</b>\\nВыберите товар и срок:",
+                reply_markup=keyboard, parse_mode="HTML"
+            )
+    elif action.startswith("removekeyproduct:"):
+        try:
+            product_id = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректный товар.", show_alert=True)
+            return
+        with db_conn() as db:
+            product = db.execute(
+                "SELECT id,name,key_term FROM products WHERE id=? AND active=1",
+                (product_id,),
+            ).fetchone()
+            keys = db.execute(
+                "SELECT id,key_value FROM stock WHERE product_id=? AND status='available' ORDER BY id LIMIT 40",
+                (product_id,),
+            ).fetchall()
+        if not product:
+            await call.answer("Товар не найден.", show_alert=True)
+            return
+        if not keys:
+            await call.message.answer("У этого товара нет доступных ключей.", reply_markup=admin_back())
+        else:
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=f'🗑 Ключ #{row["id"]} · {str(row["key_value"])[:18]}',
+                    callback_data=f'admin:delkey:{row["id"]}'
+                )]
+                for row in keys
+            ] + [[InlineKeyboardButton(text="⬅️ К товарам", callback_data="admin:removekeys")]])
+            await call.message.answer(
+                f'Выберите ключ для удаления: <b>{escape(product["name"])}</b> · '
+                f'<b>{escape(product["key_term"] or "Срок не указан")}</b>\\n'
+                f'Показаны первые {len(keys)} доступных ключей.',
+                reply_markup=keyboard, parse_mode="HTML"
+            )
+    elif action.startswith("delkey:"):
+        try:
+            stock_id = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректный ключ.", show_alert=True)
+            return
+        with db_conn() as db:
+            row = db.execute(
+                "SELECT id FROM stock WHERE id=? AND status='available'", (stock_id,)
+            ).fetchone()
+            if row:
+                db.execute("DELETE FROM stock WHERE id=? AND status='available'", (stock_id,))
+        if row:
+            await call.answer("Ключ удалён.")
+            await call.message.answer(f"🗑 Ключ #{stock_id} удалён из остатков.")
+        else:
+            await call.answer("Ключ уже удалён или продан.", show_alert=True)
     elif action.startswith("keyproduct:"):
         try:
             product_id = int(action.split(":", 1)[1])
@@ -439,14 +513,19 @@ async def category(call: CallbackQuery):
         ).fetchall()
     rows = [
         [InlineKeyboardButton(
-            text=f'{p["name"]} · {p["price_rub"]} ₽ · {p["key_term"] or "Срок не указан"}',
+            text=(
+                f'{p["name"]} · {p["price_rub"]} ₽ · '
+                f'{p["key_term"] or "Срок не указан"} · '
+                + (f'Осталось: {p["n"]}' if p["n"] > 0 else "Нет в наличии")
+            ),
             callback_data=f'item:{p["id"]}',
         )]
-        for p in items if p["n"] > 0
+        for p in items
     ]
     await call.message.answer(
-        "📦 <b>ТОВАРЫ КАТЕГОРИИ</b>\n━━━━━━━━━━━━━━━━━━\nВыберите подходящий товар:"
-        if rows else "📦 <b>ТОВАРЫ</b>\n━━━━━━━━━━━━━━━━━━\nСейчас нет товаров в наличии.",
+        "📦 <b>ТОВАРЫ КАТЕГОРИИ</b>\\n━━━━━━━━━━━━━━━━━━\\n"
+        "Выберите товар. Количество ключей указано на кнопке:"
+        if rows else "📦 <b>ТОВАРЫ</b>\\n━━━━━━━━━━━━━━━━━━\\nВ этой категории пока нет товаров.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,
         parse_mode="HTML",
     )
@@ -477,7 +556,7 @@ async def purchase(call: CallbackQuery):
                 (product_id,),
             ).fetchone()["n"]
             if not stock_count:
-                await call.message.answer("Ключи этого товара закончились. Попробуйте позже.")
+                await call.message.answer("😕 Ключи этого товара закончились. Дождитесь пополнения — товар снова появится в наличии.")
                 return
             key_term = product["key_term"] if "key_term" in product.keys() else "Не указан"
             db.execute(
@@ -569,7 +648,7 @@ async def deliver_outbox():
                         "Ваш ключ:\n"
                         f"<code>{row['key_value']}</code>\n\n"
                         f"⏳ Срок действия: <b>{row['key_term'] or 'Не указан'}</b>\n"
-                        "Спасибо за покупку!"
+                        "Спасибо за покупку!\\n\\n📎 Чтобы получить файл, напишите: @kmcvc"
                     ), parse_mode="HTML"
                 )
                 with db_conn() as db:
