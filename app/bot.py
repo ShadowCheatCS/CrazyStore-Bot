@@ -1020,7 +1020,12 @@ async def add_promo(message: Message):
         if not code or not 1 <= percent <= 90 or limit < 0:
             raise ValueError
         with db_conn() as db:
-            db.execute("INSERT OR REPLACE INTO promo_codes(code,discount_percent,max_uses,used_count,active) VALUES(?,?,?,0,1)", (code.upper(), percent, limit))
+            db.execute(
+                "INSERT INTO promo_codes(code,discount_percent,max_uses,used_count,active) VALUES(?,?,?,0,1) "
+                "ON CONFLICT(code) DO UPDATE SET discount_percent=excluded.discount_percent, "
+                "max_uses=excluded.max_uses, active=1",
+                (code.upper(), percent, limit),
+            )
         await message.answer("Промокод создан.")
     except Exception:
         await message.answer("Формат: /addpromo КОД ПРОЦЕНТЫ ЛИМИТ (0 — без лимита)")
