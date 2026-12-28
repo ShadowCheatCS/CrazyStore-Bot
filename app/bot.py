@@ -34,7 +34,11 @@ def admin(uid: int) -> bool:
 def menu(uid: int):
     rows = [
         [InlineKeyboardButton(text="🛍 Открыть каталог", callback_data="catalog")],
-        [InlineKeyboardButton(text="📦 Мои заказы", callback_data="orders")],\n        [InlineKeyboardButton(text="👤 Профиль", callback_data="profile")],\n        [InlineKeyboardButton(text="⭐ Избранное", callback_data="favorites")],
+        [InlineKeyboardButton(text="📦 Мои заказы", callback_data="orders")],
+        [InlineKeyboardButton(text="👤 Профиль", callback_data="profile")],
+        [InlineKeyboardButton(text="⭐ Избранное", callback_data="favorites")],
+        [InlineKeyboardButton(text="👤 Профиль", callback_data="profile")],
+        [InlineKeyboardButton(text="⭐ Избранное", callback_data="favorites")],
     ]
     if admin(uid):
         rows.append([InlineKeyboardButton(text="⚙️ Панель управления", callback_data="admin:home")])
