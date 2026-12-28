@@ -480,6 +480,39 @@ async def admin_catalog(message: Message):
     await message.answer("\n".join(lines) if cats or items else "Каталог пуст.")
 
 
+@dp.message(F.forward_from_chat)
+async def product_channel_forward(message: Message):
+    uid = message.from_user.id
+    state = feature_input.get(uid)
+    if not admin(uid) or not state or state.get("mode") != "product_channel_forward":
+        return
+    chat = message.forward_from_chat
+    if not chat or chat.type != "channel":
+        return await message.answer("Нужно переслать именно сообщение из канала.")
+    try:
+        me = await bot.get_me()
+        member = await bot.get_chat_member(chat.id, me.id)
+        if member.status not in ("administrator", "creator"):
+            raise ValueError("Бот не является администратором этого канала.")
+        if member.status != "creator" and not getattr(member, "can_invite_users", False):
+            raise ValueError("У бота нет права приглашать пользователей.")
+        with db_conn() as db:
+            db.execute("UPDATE products SET channel_id=? WHERE id=?", (str(chat.id), state["pid"]))
+        feature_input.pop(uid, None)
+        return await message.answer(
+            f"✅ Канал привязан: <b>{escape(chat.title or str(chat.id))}</b>\\n"
+            "Проверка пройдена: бот может создавать пригласительные ссылки.",
+            parse_mode="HTML", reply_markup=admin_back()
+        )
+    except Exception as exc:
+        logging.warning("Private channel validation failed for product %s: %s", state["pid"], exc)
+        return await message.answer(
+            f"❌ Не удалось подтвердить права: {escape(str(exc))}\\n"
+            "Проверьте, что бот добавлен администратором с правом приглашать пользователей.",
+            parse_mode="HTML"
+        )
+
+
 @dp.message(F.text)
 async def admin_text_input(message: Message):
     uid = message.from_user.id
@@ -544,13 +577,26 @@ async def admin_text_input(message: Message):
                     db.execute("UPDATE products SET channel_id=NULL WHERE id=?", (state["pid"],))
                 return await message.answer("Привязка канала удалена.", reply_markup=admin_back())
             channel_ref = raw.strip()
-            match = re.fullmatch(r"(?:https?://)?(?:www\.)?t\.me/([A-Za-z0-9_]{5,})/?", channel_ref)
-            if match:
-                channel_ref = "@" + match.group(1)
-            if not (channel_ref.startswith("@") or re.fullmatch(r"-100\d{5,}", channel_ref)):
+            private_link = re.fullmatch(
+                r"(?:https?://)?t\\.me/(?:\\+([A-Za-z0-9_-]+)|joinchat/([A-Za-z0-9_-]+))/?",
+                channel_ref
+            )
+            if private_link:
+                state["mode"] = "product_channel_forward"
+                state["invite_link"] = channel_ref
                 feature_input[uid] = state
                 return await message.answer(
-                    "Не удалось распознать канал. Пришлите публичную ссылку t.me/имя или числовой ID приватного канала."
+                    "Приватная ссылка принята. Теперь перешлите сюда любое сообщение из этого канала. "
+                    "Используйте функцию «Переслать», а не копирование текста."
+                )
+            match = re.fullmatch(r"(?:https?://)?(?:www\\.)?t\\.me/([A-Za-z0-9_]{5,})/?", channel_ref)
+            if match:
+                channel_ref = "@" + match.group(1)
+            if not (channel_ref.startswith("@") or re.fullmatch(r"-100\\d{5,}", channel_ref)):
+                feature_input[uid] = state
+                return await message.answer(
+                    "Отправьте публичную ссылку t.me/имя, приватную ссылку t.me/+..., "
+                    "или числовой ID приватного канала."
                 )
             try:
                 chat = await bot.get_chat(channel_ref)
