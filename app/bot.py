@@ -25,6 +25,8 @@ upload_mode = {}
 admin_input = {}
 quantity_input = {}
 feature_input = {}
+active_promos = {}
+promo_input = {}
 
 
 def admin(uid: int) -> bool:
@@ -37,6 +39,7 @@ def menu(uid: int):
         [InlineKeyboardButton(text="📦 Мои заказы", callback_data="orders")],
         [InlineKeyboardButton(text="👤 Профиль", callback_data="profile")],
         [InlineKeyboardButton(text="⭐ Избранное", callback_data="favorites")],
+        [InlineKeyboardButton(text="🎟 Ввести промокод", callback_data="promo:enter")],
     ]
     if admin(uid):
         rows.append([InlineKeyboardButton(text="⚙️ Панель управления", callback_data="admin:home")])
@@ -454,6 +457,35 @@ async def admin_catalog(message: Message):
 @dp.message(F.text)
 async def admin_text_input(message: Message):
     uid = message.from_user.id
+    if uid in promo_input:
+        code = message.text.strip().upper()
+        promo_input.pop(uid, None)
+        if code in ("/CANCEL", "ОТМЕНА"):
+            return await message.answer("Ввод промокода отменён.")
+        with db_conn() as db:
+            promo = db.execute(
+                "SELECT code,discount_percent,max_uses,used_count FROM promo_codes WHERE code=? COLLATE NOCASE AND active=1",
+                (code,),
+            ).fetchone()
+            if not promo:
+                return await message.answer("Промокод не найден или отключён.")
+            already_used = db.execute(
+                "SELECT 1 FROM promo_uses WHERE code=? AND telegram_id=? AND redeemed=1 LIMIT 1",
+                (promo["code"], uid),
+            ).fetchone()
+            reserved = db.execute(
+                "SELECT COUNT(*) AS n FROM promo_uses WHERE code=? AND redeemed=0",
+                (promo["code"],),
+            ).fetchone()["n"]
+            if already_used:
+                return await message.answer("Вы уже использовали этот промокод.")
+            if promo["max_uses"] and promo["used_count"] + reserved >= promo["max_uses"]:
+                return await message.answer("Лимит использований этого промокода исчерпан.")
+            active_promos[uid] = promo["code"]
+        return await message.answer(
+            f"Промокод {promo['code']} применён: скидка {promo['discount_percent']}%. "
+            "Она будет учтена при следующем заказе."
+        )
     if uid in quantity_input:
         if message.text.strip().lower() == "/cancel":
             quantity_input.pop(uid, None)
@@ -707,7 +739,36 @@ async def create_purchase(message: Message, user_id: int, product_id: int, quant
                 )
                 return
             key_term = product["key_term"] if "key_term" in product.keys() else "Не указан"
-            total = product["price_rub"] * quantity
+            base_total = product["price_rub"] * quantity
+            promo_code = active_promos.get(user_id)
+            discount_percent = 0
+            if promo_code:
+                promo = db.execute(
+                    "SELECT code,discount_percent,max_uses,used_count FROM promo_codes WHERE code=? COLLATE NOCASE AND active=1",
+                    (promo_code,),
+                ).fetchone()
+                if promo:
+                    already_used = db.execute(
+                        "SELECT 1 FROM promo_uses WHERE code=? AND telegram_id=? AND redeemed=1 LIMIT 1",
+                        (promo["code"], user_id),
+                    ).fetchone()
+                    reserved = db.execute(
+                        "SELECT COUNT(*) AS n FROM promo_uses WHERE code=? AND redeemed=0",
+                        (promo["code"],),
+                    ).fetchone()["n"]
+                    if not already_used and (not promo["max_uses"] or promo["used_count"] + reserved < promo["max_uses"]):
+                        discount_percent = promo["discount_percent"]
+                        db.execute(
+                            "INSERT INTO promo_uses(code,telegram_id,order_id,redeemed) VALUES(?,?,?,0)",
+                            (promo["code"], user_id, order_id),
+                        )
+                    else:
+                        active_promos.pop(user_id, None)
+                        promo_code = None
+                else:
+                    active_promos.pop(user_id, None)
+                    promo_code = None
+            total = max(1, base_total * (100 - discount_percent) // 100)
             db.execute(
                 "INSERT INTO orders(order_id,telegram_id,product_id,amount_rub,key_term,quantity) "
                 "VALUES(?,?,?,?,?,?)",
@@ -729,7 +790,8 @@ async def create_purchase(message: Message, user_id: int, product_id: int, quant
             f"Товар: <b>{escape(product['name'])}</b>\n"
             f"Количество: <b>{quantity} шт.</b>\n"
             f"Цена за ключ: <b>{product['price_rub']} ₽</b>\n"
-            f"Итого: <b>{total} ₽</b>\n"
+            + (f"Промокод: <b>{escape(str(promo_code))}</b> (-{discount_percent}%)\n" if discount_percent else "")
+            + f"Итого: <b>{total} ₽</b>\n"
             f"Срок ключа: <b>{escape(str(key_term))}</b>\n\n"
             "Нажмите кнопку ниже для оплаты. Все ключи будут отправлены "
             "одним сообщением после подтверждения платежа.",
@@ -739,10 +801,12 @@ async def create_purchase(message: Message, user_id: int, product_id: int, quant
     except Exception:
         logging.exception("Failed to create purchase for product_id=%s quantity=%s", product_id, quantity)
         with db_conn() as db:
+            db.execute("DELETE FROM promo_uses WHERE order_id=? AND redeemed=0", (order_id,))
             db.execute(
                 "UPDATE orders SET status='payment_error' WHERE order_id=? AND status='pending'",
                 (order_id,),
             )
+        active_promos.pop(user_id, None)
         await message.answer(
             "Не удалось создать заказ или платёж. Попробуйте позже. "
             "Если ошибка повторится, напишите администратору @kmcvc."
@@ -790,6 +854,13 @@ async def cancel_quantity(message: Message):
         await message.answer("Ввод количества отменён.")
     else:
         await message.answer("Нет активного действия для отмены.")
+
+
+@dp.callback_query(F.data == "promo:enter")
+async def enter_promo(call: CallbackQuery):
+    promo_input[call.from_user.id] = True
+    await call.answer()
+    await call.message.answer("Введите промокод или /cancel для отмены:")
 
 
 @dp.callback_query(F.data == "orders")
