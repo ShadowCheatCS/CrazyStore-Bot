@@ -413,8 +413,8 @@ async def purchase(call: CallbackQuery):
             await call.answer("Товар закончился.", show_alert=True)
             return
         db.execute(
-            "INSERT INTO orders(order_id,telegram_id,product_id,amount_rub) VALUES(?,?,?,?)",
-            (order_id, call.from_user.id, product_id, product["price_rub"]),
+            "INSERT INTO orders(order_id,telegram_id,product_id,amount_rub,key_term) VALUES(?,?,?,?,?)",
+            (order_id, call.from_user.id, product_id, product["price_rub"], product["key_term"]),
         )
 
     try:
@@ -459,11 +459,15 @@ async def deliver_outbox():
     while True:
         await asyncio.sleep(3)
         with db_conn() as db:
-            rows = db.execute("SELECT * FROM outbox WHERE sent=0 ORDER BY rowid LIMIT 20").fetchall()
+            rows = db.execute(
+                "SELECT outbox.*,orders.key_term FROM outbox "
+                "LEFT JOIN orders ON orders.order_id=outbox.order_id "
+                "WHERE outbox.sent=0 ORDER BY outbox.rowid LIMIT 20"
+            ).fetchall()
         for row in rows:
             try:
                 await bot.send_message(
-                    row["telegram_id"], f'Оплата подтверждена. Ваш ключ:\n{row["key_value"]}'
+                    row["telegram_id"], f'Оплата подтверждена. Ваш ключ:\n{row["key_value"]}\nСрок действия: {row["key_term"] or "Не указан"}'
                 )
                 with db_conn() as db:
                     db.execute("UPDATE outbox SET sent=1 WHERE order_id=?", (row["order_id"],))
