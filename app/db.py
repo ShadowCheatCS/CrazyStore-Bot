@@ -73,8 +73,25 @@ def init_db():
         if "key_term" not in product_columns:
             db.execute("ALTER TABLE products ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
         order_columns = {row["name"] for row in db.execute("PRAGMA table_info(orders)").fetchall()}
-        # Older deployed databases may predate order_id/key_term. Add columns
-        # in-place; never drop or recreate persistent customer/order data.
+        # Older deployed databases may use a legacy orders layout. Add every
+        # column required by the current bot in-place, preserving old records.
+        if "product_id" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN product_id INTEGER")
+        if "telegram_id" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN telegram_id INTEGER NOT NULL DEFAULT 0")
+        if "amount_rub" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN amount_rub INTEGER NOT NULL DEFAULT 0")
+        if "payment_id" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN payment_id TEXT")
+        if "status" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'")
+        if "created_at" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN created_at TEXT")
+            db.execute("UPDATE orders SET created_at=CURRENT_TIMESTAMP WHERE created_at IS NULL")
+        if "order_id" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN order_id TEXT")
+        if "key_term" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
         if "order_id" not in order_columns:
             db.execute("ALTER TABLE orders ADD COLUMN order_id TEXT")
         if "key_term" not in order_columns:
