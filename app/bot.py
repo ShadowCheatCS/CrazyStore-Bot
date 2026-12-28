@@ -408,6 +408,9 @@ async def admin_catalog(message: Message):
 async def admin_text_input(message: Message):
     uid = message.from_user.id
     if uid in quantity_input:
+        if message.text.strip().lower() == "/cancel":
+            quantity_input.pop(uid, None)
+            return await message.answer("Ввод количества отменён.")
         product_id = quantity_input.pop(uid)
         try:
             quantity = int(message.text.strip())
