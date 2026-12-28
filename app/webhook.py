@@ -83,28 +83,35 @@ async def rollypay_callback(request: Request):
         if status == "paid" and event_type == "payment.paid":
             # Idempotent: an already fulfilled order never consumes another key.
             if order["status"] not in ("paid", "paid_no_stock"):
-                item = db.execute(
+                quantity = max(1, int(order["quantity"] or 1))
+                items = db.execute(
                     "SELECT id,key_value FROM stock "
-                    "WHERE product_id=? AND status='available' ORDER BY id LIMIT 1",
-                    (order["product_id"],),
-                ).fetchone()
-                if item:
+                    "WHERE product_id=? AND status='available' ORDER BY id LIMIT ?",
+                    (order["product_id"], quantity),
+                ).fetchall()
+                if len(items) == quantity:
+                    ids = [item["id"] for item in items]
+                    placeholders = ",".join("?" for _ in ids)
                     updated = db.execute(
-                        "UPDATE stock SET status='sold',order_id=? "
-                        "WHERE id=? AND status='available'",
-                        (order_id, item["id"]),
+                        f"UPDATE stock SET status='sold',order_id=? "
+                        f"WHERE status='available' AND id IN ({placeholders})",
+                        [order_id, *ids],
                     ).rowcount
-                    if updated:
+                    if updated == quantity:
                         db.execute(
                             "UPDATE orders SET status='paid' WHERE order_id=?",
                             (order_id,),
                         )
+                        combined_keys = "\n".join(item["key_value"] for item in items)
                         db.execute(
                             "INSERT OR IGNORE INTO outbox(order_id,telegram_id,key_value) VALUES(?,?,?)",
-                            (order_id, order["telegram_id"], item["key_value"]),
+                            (order_id, order["telegram_id"], combined_keys),
                         )
                 else:
-                    logging.error("Payment confirmed but stock is empty: order_id=%s product_id=%s", order_id, order["product_id"])
+                    logging.error(
+                        "Payment confirmed but insufficient stock: order_id=%s product_id=%s requested=%s available=%s",
+                        order_id, order["product_id"], quantity, len(items)
+                    )
                     db.execute(
                         "UPDATE orders SET status='paid_no_stock' WHERE order_id=?",
                         (order_id,),
