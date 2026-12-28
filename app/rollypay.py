@@ -34,3 +34,16 @@ async def new_payment(order_id: str, amount: int, title: str) -> dict:
     if not result.get("payment_id") or not result.get("pay_url"):
         raise RuntimeError("RollyPay не вернул payment_id/pay_url")
     return result
+
+
+async def get_payment(payment_id: str) -> dict:
+    if not settings.api_key:
+        raise RuntimeError("Не задан ROLLYPAY_API_KEY")
+    headers = {
+        "X-API-Key": settings.api_key,
+        "X-Nonce": str(uuid.uuid4()),
+    }
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.get(f"{API}/payments/{payment_id}", headers=headers)
+    response.raise_for_status()
+    return response.json()
