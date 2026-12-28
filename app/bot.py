@@ -34,7 +34,7 @@ promo_input = {}
 
 async def safe_callback_answer(call: CallbackQuery, text: str | None = None, **kwargs):
     try:
-        await safe_callback_answer(call, text, **kwargs)
+        await call.answer(text, **kwargs)
     except TelegramBadRequest as exc:
         # Telegram may expire a callback or the handler may already have answered it.
         if "query is too old" not in str(exc).lower() and "query id is invalid" not in str(exc).lower():
