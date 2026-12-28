@@ -73,5 +73,13 @@ def init_db():
         if "key_term" not in product_columns:
             db.execute("ALTER TABLE products ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
         order_columns = {row["name"] for row in db.execute("PRAGMA table_info(orders)").fetchall()}
+        # Older deployed databases may predate order_id/key_term. Add columns
+        # in-place; never drop or recreate persistent customer/order data.
+        if "order_id" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN order_id TEXT")
         if "key_term" not in order_columns:
             db.execute("ALTER TABLE orders ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS orders_order_id_unique "
+            "ON orders(order_id) WHERE order_id IS NOT NULL"
+        )
