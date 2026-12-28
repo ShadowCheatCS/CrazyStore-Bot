@@ -1070,7 +1070,8 @@ async def create_purchase(message: Message, user_id: int, product_id: int, quant
             )
         active_promos.pop(user_id, None)
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="💳 Перейти к оплате", url=payment["pay_url"])]
+            [InlineKeyboardButton(text="💳 Перейти к оплате", url=payment["pay_url"])],
+            [InlineKeyboardButton(text="❌ Отменить заказ", callback_data=f"cancelorder:{order_id}")]
         ])
         await message.answer(
             "🧾 <b>ЗАКАЗ СОЗДАН</b>\n━━━━━━━━━━━━━━━━━━\n"
@@ -1170,7 +1171,9 @@ async def orders(call: CallbackQuery):
         "paid_no_stock": "Оплачен — нет ключей, свяжитесь с поддержкой",
         "payment_error": "Ошибка создания платежа",
         "expired": "Срок оплаты истёк",
-        "canceled": "Отменён",
+        "canceled": "Платёж отменён",
+        "cancelled_by_user": "Отменён пользователем",
+        "paid_after_cancel": "Оплата после отмены — поддержка",
         "refunded": "Возвращён",
         "chargeback": "Платёж оспорен",
     }
@@ -1184,6 +1187,7 @@ async def orders(call: CallbackQuery):
         actions = []
         if row["status"] == "pending":
             actions.append(InlineKeyboardButton(text="🔎 Проверить оплату", callback_data=f'checkpay:{row["order_id"]}'))
+            actions.append(InlineKeyboardButton(text="❌ Отменить", callback_data=f'cancelorder:{row["order_id"]}'))
         if row["status"] == "paid":
             actions.append(InlineKeyboardButton(text="🔁 Получить ключ", callback_data=f'resend:{row["order_id"]}'))
         if actions:
