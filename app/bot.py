@@ -539,8 +539,8 @@ async def orders(call: CallbackQuery):
         "refunded": "Возвращён",
         "chargeback": "Платёж оспорен",
     }
-    result_text = "\\n".join(
-        f'🧾 <code>{row["order_id"]}</code>\\n'
+    result_text = "\n".join(
+        f'🧾 <code>{row["order_id"]}</code>\n'
         f'💰 {row["amount_rub"]} ₽ · {status_names.get(row["status"], "Обрабатывается")}'
         for row in rows
     ) or "У вас пока нет заказов."
