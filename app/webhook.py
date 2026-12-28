@@ -138,9 +138,9 @@ async def rollypay_callback(request: Request):
             "underpaid": "⚠️ Поступила не вся сумма оплаты. Ключ пока не выдан. Обратитесь в поддержку @kmcvc.",
         }
         message = (
-            "🧾 <b>ИЗМЕНЕНИЕ СТАТУСА ЗАКАЗА</b>\\n"
-            f"Номер: <code>{notification['order_id']}</code>\\n"
-            f"Сумма: <b>{notification['amount']} ₽</b>\\n\\n"
+            "🧾 <b>ИЗМЕНЕНИЕ СТАТУСА ЗАКАЗА</b>\n"
+            f"Номер: <code>{notification['order_id']}</code>\n"
+            f"Сумма: <b>{notification['amount']} ₽</b>\n\n"
             + messages.get(status, "Платёж не завершён. Ключ не выдан. По вопросам оплаты напишите @kmcvc.")
         )
         client = Bot(settings.bot_token)
