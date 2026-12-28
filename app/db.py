@@ -72,6 +72,8 @@ def init_db():
         product_columns = {row["name"] for row in db.execute("PRAGMA table_info(products)").fetchall()}
         if "key_term" not in product_columns:
             db.execute("ALTER TABLE products ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
+        if "channel_id" not in product_columns:
+            db.execute("ALTER TABLE products ADD COLUMN channel_id TEXT")
         order_columns = {row["name"] for row in db.execute("PRAGMA table_info(orders)").fetchall()}
         # Older deployed databases may use a legacy orders layout. Add every
         # column required by the current bot in-place, preserving old records.
@@ -123,6 +125,9 @@ def init_db():
                 reason TEXT DEFAULT ''
             );
         """)
+        outbox_columns = {row["name"] for row in db.execute("PRAGMA table_info(outbox)").fetchall()}
+        if "invite_url" not in outbox_columns:
+            db.execute("ALTER TABLE outbox ADD COLUMN invite_url TEXT")
         promo_use_columns = {row["name"] for row in db.execute("PRAGMA table_info(promo_uses)").fetchall()}
         if "redeemed" not in promo_use_columns:
             db.execute("ALTER TABLE promo_uses ADD COLUMN redeemed INTEGER NOT NULL DEFAULT 0")
