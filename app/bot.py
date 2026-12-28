@@ -193,10 +193,50 @@ async def admin_callbacks(call: CallbackQuery):
             reply_markup=admin_back(),
         )
     elif action == "addkeys":
-        admin_input[call.from_user.id] = "addkeys"
+        with db_conn() as db:
+            products = db.execute(
+                "SELECT id,name,key_term FROM products WHERE active=1 ORDER BY name"
+            ).fetchall()
+        if not products:
+            await call.message.answer("Сначала создайте товар.", reply_markup=admin_back())
+        else:
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=f'{row["name"]} · {row["key_term"] or "Срок не указан"}',
+                    callback_data=f'admin:keyproduct:{row["id"]}'
+                )]
+                for row in products
+            ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]])
+            await call.message.answer(
+                "🔑 <b>ПОПОЛНЕНИЕ КЛЮЧЕЙ</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                "Выберите товар и срок действия ключей:",
+                reply_markup=keyboard,
+                parse_mode="HTML",
+            )
+    elif action.startswith("keyproduct:"):
+        try:
+            product_id = int(action.split(":", 1)[1])
+        except ValueError:
+            await call.answer("Некорректный товар.", show_alert=True)
+            return
+        with db_conn() as db:
+            product = db.execute(
+                "SELECT id,name,key_term FROM products WHERE id=? AND active=1",
+                (product_id,),
+            ).fetchone()
+        if not product:
+            await call.answer("Товар не найден.", show_alert=True)
+            return
+        upload_mode[call.from_user.id] = product_id
         await call.message.answer(
-            "Введите ID товара. Следующим сообщением пришлите ключи — каждый с новой строки.",
+            "🔑 <b>ЗАГРУЗКА КЛЮЧЕЙ</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f'Товар: <b>{escape(product["name"])}</b>\n'
+            f'Срок действия: <b>{escape(product["key_term"] or "Не указан")}</b>\n\n'
+            "Отправьте ключи одним сообщением, каждый с новой строки.",
             reply_markup=admin_back(),
+            parse_mode="HTML",
         )
     elif action == "back":
         admin_input.pop(call.from_user.id, None)
@@ -398,7 +438,7 @@ async def category(call: CallbackQuery):
         ).fetchall()
     rows = [
         [InlineKeyboardButton(
-            text=f'{p["name"]} · {p["price_rub"]} ₽',
+            text=f'{p["name"]} · {p["price_rub"]} ₽ · {p["key_term"] or "Срок не указан"}',
             callback_data=f'item:{p["id"]}',
         )]
         for p in items if p["n"] > 0
@@ -407,6 +447,7 @@ async def category(call: CallbackQuery):
         "📦 <b>ТОВАРЫ КАТЕГОРИИ</b>\n━━━━━━━━━━━━━━━━━━\nВыберите подходящий товар:"
         if rows else "📦 <b>ТОВАРЫ</b>\n━━━━━━━━━━━━━━━━━━\nСейчас нет товаров в наличии.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,
+        parse_mode="HTML",
     )
     await call.answer()
 
