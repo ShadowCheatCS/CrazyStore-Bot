@@ -92,6 +92,8 @@ def init_db():
             db.execute("ALTER TABLE orders ADD COLUMN order_id TEXT")
         if "key_term" not in order_columns:
             db.execute("ALTER TABLE orders ADD COLUMN key_term TEXT NOT NULL DEFAULT 'Не указан'")
+        if "quantity" not in order_columns:
+            db.execute("ALTER TABLE orders ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1")
         if "order_id" not in order_columns:
             db.execute("ALTER TABLE orders ADD COLUMN order_id TEXT")
         if "key_term" not in order_columns:
