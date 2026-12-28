@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     Message,
@@ -29,6 +30,15 @@ quantity_input = {}
 feature_input = {}
 active_promos = {}
 promo_input = {}
+
+
+async def safe_callback_answer(call: CallbackQuery, text: str | None = None, **kwargs):
+    try:
+        await safe_callback_answer(call, text, **kwargs)
+    except TelegramBadRequest as exc:
+        # Telegram may expire a callback or the handler may already have answered it.
+        if "query is too old" not in str(exc).lower() and "query id is invalid" not in str(exc).lower():
+            raise
 
 
 def admin(uid: int) -> bool:
