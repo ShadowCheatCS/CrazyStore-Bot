@@ -2,6 +2,8 @@ import hashlib
 import hmac
 import json
 import logging
+
+from aiogram import Bot
 from decimal import Decimal, InvalidOperation
 
 from fastapi import FastAPI, Request, HTTPException
@@ -56,6 +58,7 @@ async def rollypay_callback(request: Request):
     if not order_id or not payment_id:
         raise HTTPException(status_code=400, detail="Missing order_id/payment_id")
 
+    notification = None
     with db_conn() as db:
         order = db.execute(
             "SELECT * FROM orders WHERE order_id=?",
@@ -112,12 +115,41 @@ async def rollypay_callback(request: Request):
                 "UPDATE orders SET status=? WHERE order_id=?",
                 (status, order_id),
             )
-        elif status in ("expired", "canceled"):
+        elif status in ("expired", "canceled", "failed", "declined", "underpaid"):
             if order["status"] not in ("paid", "paid_no_stock", "refunded", "chargeback"):
-                db.execute(
-                    "UPDATE orders SET status=? WHERE order_id=?",
-                    (status, order_id),
-                )
+                changed = db.execute(
+                    "UPDATE orders SET status=? WHERE order_id=? AND status<>?",
+                    (status, order_id, status),
+                ).rowcount
+                if changed:
+                    notification = {
+                        "telegram_id": order["telegram_id"],
+                        "order_id": order_id,
+                        "amount": order["amount_rub"],
+                        "status": status,
+                    }
+
+    if notification:
+        messages = {
+            "expired": "⌛ Время на оплату заказа истекло. Заказ закрыт. Вы можете оформить новый заказ в каталоге.",
+            "canceled": "❌ Платёж отменён. Деньги не были подтверждены, ключ не выдан. Если вы уже оплатили, обратитесь в поддержку @kmcvc.",
+            "failed": "❌ Платёж не прошёл. Ключ не выдан. Попробуйте оформить заказ ещё раз. Если деньги списались, напишите @kmcvc.",
+            "declined": "❌ Банк или платёжная система отклонили платёж. Попробуйте другой способ оплаты. Если деньги списались, напишите @kmcvc.",
+            "underpaid": "⚠️ Поступила не вся сумма оплаты. Ключ пока не выдан. Обратитесь в поддержку @kmcvc.",
+        }
+        message = (
+            "🧾 <b>ИЗМЕНЕНИЕ СТАТУСА ЗАКАЗА</b>\\n"
+            f"Номер: <code>{notification['order_id']}</code>\\n"
+            f"Сумма: <b>{notification['amount']} ₽</b>\\n\\n"
+            + messages.get(status, "Платёж не завершён. Ключ не выдан. По вопросам оплаты напишите @kmcvc.")
+        )
+        client = Bot(settings.bot_token)
+        try:
+            await client.send_message(notification["telegram_id"], message, parse_mode="HTML")
+        except Exception:
+            logging.exception("Failed to notify user about unsuccessful payment: order_id=%s", order_id)
+        finally:
+            await client.session.close()
 
     logging.info("RollyPay webhook processed: order_id=%s status=%s", order_id, status)
     return {"ok": True}
