@@ -662,6 +662,7 @@ async def choose_quantity(call: CallbackQuery):
         )]
         for n in quantities
     ]
+    rows.append([InlineKeyboardButton(text="⭐ В избранное", callback_data=f"favadd:{product_id}")])
     rows.append([InlineKeyboardButton(text="✍️ Другое количество", callback_data=f"qtycustom:{product_id}")])
     await call.message.answer(
         "🔢 <b>ВЫБОР КОЛИЧЕСТВА</b>\n━━━━━━━━━━━━━━━━━━\n"
@@ -807,8 +808,18 @@ async def orders(call: CallbackQuery):
         f'🔑 {row["quantity"] or 1} шт. · 💰 {row["amount_rub"]} ₽ · {status_names.get(row["status"], "Обрабатывается")}'
         for row in rows
     ) or "У вас пока нет заказов."
+    buttons = []
+    for row in rows:
+        actions = []
+        if row["status"] == "pending":
+            actions.append(InlineKeyboardButton(text="🔎 Проверить оплату", callback_data=f'checkpay:{row["order_id"]}'))
+        if row["status"] == "paid":
+            actions.append(InlineKeyboardButton(text="🔁 Получить ключ", callback_data=f'resend:{row["order_id"]}'))
+        if actions:
+            buttons.append(actions)
     await call.message.answer(
         "📦 <b>МОИ ЗАКАЗЫ</b>\n━━━━━━━━━━━━━━━━━━\n" + result_text,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
         parse_mode="HTML",
     )
     await call.answer()
