@@ -131,6 +131,26 @@ def init_db():
         promo_use_columns = {row["name"] for row in db.execute("PRAGMA table_info(promo_uses)").fetchall()}
         if "redeemed" not in promo_use_columns:
             db.execute("ALTER TABLE promo_uses ADD COLUMN redeemed INTEGER NOT NULL DEFAULT 0")
+
+        # ShadowCheat reseller API integration.
+        product_columns = {row["name"] for row in db.execute("PRAGMA table_info(products)").fetchall()}
+        if "shadowcheat_api" not in product_columns:
+            db.execute("ALTER TABLE products ADD COLUMN shadowcheat_api INTEGER NOT NULL DEFAULT 0")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS app_settings(
+                setting_key TEXT PRIMARY KEY,
+                setting_value TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS external_orders(
+                order_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                keys_json TEXT,
+                error TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
         db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS orders_order_id_unique "
             "ON orders(order_id) WHERE order_id IS NOT NULL"
