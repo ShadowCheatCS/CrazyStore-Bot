@@ -180,8 +180,18 @@ async def rollypay_callback(request: Request):
             raise HTTPException(status_code=400, detail="Payment amount/currency mismatch")
 
         if status == "paid" and event_type == "payment.paid":
+            # A user-cancelled order must never trigger key delivery or external procurement.
+            if order["status"] == "cancelled_by_user":
+                db.execute("UPDATE orders SET status='paid_after_cancel' WHERE order_id=? AND status='cancelled_by_user'", (order_id,))
+                notification = {
+                    "telegram_id": order["telegram_id"],
+                    "order_id": order_id,
+                    "amount": order["amount_rub"],
+                    "status": "paid_after_cancel",
+                }
+                logging.error("Payment arrived after user cancelled order_id=%s", order_id)
             # External procurement is reserved once before making the remote call.
-            if order["status"] not in ("paid", "paid_no_stock", "external_processing", "external_error", "external_unknown"):
+            elif order["status"] not in ("paid", "paid_no_stock", "external_processing", "external_error", "external_unknown", "paid_after_cancel"):
                 product = db.execute(
                     "SELECT shadowcheat_api FROM products WHERE id=?", (order["product_id"],)
                 ).fetchone()
@@ -299,6 +309,7 @@ async def rollypay_callback(request: Request):
 
     if notification:
         messages = {
+            "paid_after_cancel": "⚠️ Платёж поступил после отмены заказа. Автоматическая выдача остановлена. Срочно обратитесь в поддержку @kmcvc для проверки и возврата средств.",
             "expired": "⌛ Время на оплату заказа истекло. Заказ закрыт. Вы можете оформить новый заказ в каталоге.",
             "canceled": "❌ Платёж отменён. Деньги не были подтверждены, ключ не выдан. Если вы уже оплатили, обратитесь в поддержку @kmcvc.",
             "failed": "❌ Платёж не прошёл. Ключ не выдан. Попробуйте оформить заказ ещё раз. Если деньги списались, напишите @kmcvc.",
