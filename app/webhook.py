@@ -102,6 +102,19 @@ async def rollypay_callback(request: Request):
                             "UPDATE orders SET status='paid' WHERE order_id=?",
                             (order_id,),
                         )
+                        promo_use = db.execute(
+                            "SELECT code FROM promo_uses WHERE order_id=? AND redeemed=0",
+                            (order_id,),
+                        ).fetchone()
+                        if promo_use:
+                            db.execute(
+                                "UPDATE promo_codes SET used_count=used_count+1 WHERE code=?",
+                                (promo_use["code"],),
+                            )
+                            db.execute(
+                                "UPDATE promo_uses SET redeemed=1 WHERE order_id=? AND redeemed=0",
+                                (order_id,),
+                            )
                         combined_keys = "\n".join(item["key_value"] for item in items)
                         db.execute(
                             "INSERT OR IGNORE INTO outbox(order_id,telegram_id,key_value) VALUES(?,?,?)",
@@ -129,6 +142,7 @@ async def rollypay_callback(request: Request):
                     (status, order_id, status),
                 ).rowcount
                 if changed:
+                    db.execute("DELETE FROM promo_uses WHERE order_id=? AND redeemed=0", (order_id,))
                     notification = {
                         "telegram_id": order["telegram_id"],
                         "order_id": order_id,
