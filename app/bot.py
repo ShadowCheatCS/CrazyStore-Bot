@@ -58,13 +58,33 @@ def admin_back():
 
 @dp.message(CommandStart())
 async def start(message: Message):
+    user = message.from_user
+    display_name = " ".join(part for part in (user.first_name, user.last_name) if part).strip()
+    if not display_name:
+        display_name = user.username or str(user.id)
+
     with db_conn() as db:
-        db.execute(
-            "INSERT INTO users(telegram_id,username) VALUES(?,?) "
-            "ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username",
-            (message.from_user.id, message.from_user.username or ""),
+        # Older persistent databases may have a required full_name column,
+        # while newly initialized databases may not. Match the actual schema.
+        columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(users)").fetchall()
+        }
+        fields = ["telegram_id", "username"]
+        values = [user.id, user.username or ""]
+        if "full_name" in columns:
+            fields.append("full_name")
+            values.append(display_name)
+
+        updates = ", ".join(
+            f"{field}=excluded.{field}" for field in fields if field != "telegram_id"
         )
-    await message.answer("Добро пожаловать в CrazyStore.", reply_markup=menu(message.from_user.id))
+        placeholders = ", ".join("?" for _ in fields)
+        db.execute(
+            f"INSERT INTO users({', '.join(fields)}) VALUES({placeholders}) "
+            f"ON CONFLICT(telegram_id) DO UPDATE SET {updates}",
+            values,
+        )
+    await message.answer("Добро пожаловать в CrazyStore.", reply_markup=menu(user.id))
 
 
 @dp.message(Command("admin"))
