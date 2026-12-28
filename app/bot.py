@@ -59,6 +59,7 @@ def admin_menu():
             [InlineKeyboardButton(text="🗑 Удалить ключи", callback_data="admin:removekeys")],
             [InlineKeyboardButton(text="✏️ Редактировать товары", callback_data="admin:editproducts")],
             [InlineKeyboardButton(text="🔗 Каналы товаров", callback_data="admin:channels")],
+            [InlineKeyboardButton(text="🔌 ShadowCheat API", callback_data="admin:shadowcheat")],
             [InlineKeyboardButton(text="👥 Пользователи", callback_data="admin:users")],
             [InlineKeyboardButton(text="📣 Рассылка", callback_data="admin:broadcast")],
             [InlineKeyboardButton(text="🎟 Промокоды", callback_data="admin:promos")],
@@ -168,6 +169,70 @@ async def admin_callbacks(call: CallbackQuery):
             for r in rows
         ) or "Товаров пока нет."
         await call.message.edit_text("📦 Товары и остатки\n\n" + text, reply_markup=admin_back())
+    elif action == "shadowcheat":
+        with db_conn() as db:
+            token_row = db.execute("SELECT setting_value FROM app_settings WHERE setting_key='shadowcheat_token'").fetchone()
+            products = db.execute("SELECT id,name,key_term,shadowcheat_api FROM products WHERE active=1 ORDER BY name").fetchall()
+        token_state = "подключён" if token_row and token_row["setting_value"] else "не задан"
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔐 Установить / заменить API-токен", callback_data="admin:shadowtoken")],
+            [InlineKeyboardButton(text="🗑 Удалить API-токен", callback_data="admin:shadowtokendel")],
+            *[
+                [InlineKeyboardButton(
+                    text=f'{"🟢" if p["shadowcheat_api"] else "⚪"} {p["name"]} · {p["key_term"]}',
+                    callback_data=f'admin:shadowtoggle:{p["id"]}'
+                )] for p in products
+            ],
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:home")]
+        ])
+        await call.message.answer(
+            "🔌 <b>SHADOWCHEAT API</b>\\n"
+            f"Токен: <b>{token_state}</b>\\n\\n"
+            "Включи API для нужных товаров. После подтверждения оплаты бот закупит ключи "
+            "в ShadowCheat и отправит их покупателю. Закупка списывает баланс аккаунта реселлера.",
+            reply_markup=kb, parse_mode="HTML"
+        )
+    elif action == "shadowtoken":
+        feature_input[call.from_user.id] = {"mode": "shadowcheat_token"}
+        await call.message.answer(
+            "Отправь API-токен из Mini App ShadowCheat → Профиль → API для реселлеров.\\n"
+            "Токен сохранится на сервере и не будет показываться повторно. Для отмены: /cancel",
+            reply_markup=admin_back()
+        )
+    elif action == "shadowtokendel":
+        with db_conn() as db:
+            db.execute("DELETE FROM app_settings WHERE setting_key='shadowcheat_token'")
+        await call.answer("Токен удалён.")
+        await call.message.answer("API-токен ShadowCheat удалён.", reply_markup=admin_back())
+    elif action.startswith("shadowtoggle:"):
+        try:
+            pid = int(action.split(":",1)[1])
+        except ValueError:
+            await call.answer("Некорректный товар.", show_alert=True)
+            return
+        with db_conn() as db:
+            row = db.execute("SELECT shadowcheat_api,name,key_term FROM products WHERE id=?", (pid,)).fetchone()
+            token = db.execute("SELECT setting_value FROM app_settings WHERE setting_key='shadowcheat_token'").fetchone()
+            if not row:
+                await call.answer("Товар не найден.", show_alert=True)
+                return
+            if not token or not token["setting_value"]:
+                await call.answer("Сначала добавь API-токен.", show_alert=True)
+                return
+            new_state = 0 if row["shadowcheat_api"] else 1
+            days_match = re.search(r"\\d+", str(row["key_term"] or ""))
+            if new_state and (not days_match or int(days_match.group()) not in (1,7,14,30,60)):
+                await call.answer("В сроке товара укажи 1, 7, 14, 30 или 60 дней.", show_alert=True)
+                return
+            if new_state:
+                db.execute("UPDATE products SET shadowcheat_api=1 WHERE id=?", (pid,))
+            else:
+                db.execute("UPDATE products SET shadowcheat_api=0 WHERE id=?", (pid,))
+        await call.answer("Автозакупка включена." if new_state else "Автозакупка выключена.")
+        await call.message.answer(
+            f'Товар «{escape(row["name"])}»: {"ShadowCheat API включён" if new_state else "ShadowCheat API выключен"}.',
+            reply_markup=admin_back()
+        )
     elif action == "channels":
         with db_conn() as db:
             rows = db.execute("SELECT id,name,channel_id FROM products ORDER BY id DESC").fetchall()
@@ -559,16 +624,36 @@ async def admin_text_input(message: Message):
             quantity_input[uid] = product_id
             return await message.answer("Введите целое число от 1 до 1000 или /cancel.")
         with db_conn() as db:
+            product = db.execute("SELECT shadowcheat_api FROM products WHERE id=?", (product_id,)).fetchone()
             stock = db.execute(
                 "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
                 (product_id,),
             ).fetchone()["n"]
-        if quantity > stock:
+        limit = 100 if product and product["shadowcheat_api"] else stock
+        if quantity > limit:
             quantity_input[uid] = product_id
             return await message.answer(
-                f"В наличии только {stock} ключей. Введите меньшее количество или /cancel."
+                f"Максимум для этого товара: {limit}. Введите меньшее количество или /cancel."
             )
         return await create_purchase(message, uid, product_id, quantity)
+    if uid in feature_input and feature_input[uid].get("mode") == "shadowcheat_token":
+        raw_token = message.text.strip()
+        if raw_token.lower() in ("/cancel", "отмена"):
+            feature_input.pop(uid, None)
+            return await message.answer("Ввод токена отменён.", reply_markup=admin_back())
+        if len(raw_token) < 20 or len(raw_token) > 512 or any(ch.isspace() for ch in raw_token):
+            return await message.answer("Токен выглядит некорректно. Отправь токен одной строкой или /cancel.")
+        with db_conn() as db:
+            db.execute(
+                "INSERT INTO app_settings(setting_key,setting_value) VALUES('shadowcheat_token',?) "
+                "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
+                (raw_token,)
+            )
+        feature_input.pop(uid, None)
+        return await message.answer(
+            "✅ API-токен сохранён. Теперь в разделе ShadowCheat API включи автозакупку для нужных товаров.",
+            reply_markup=admin_back()
+        )
     if uid in feature_input:
         state = feature_input.pop(uid)
         raw = message.text.strip()
@@ -838,16 +923,21 @@ async def create_purchase(message: Message, user_id: int, product_id: int, quant
             if not product:
                 await message.answer("Этот товар больше недоступен. Обновите каталог.")
                 return
-            stock_count = db.execute(
-                "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
-                (product_id,),
-            ).fetchone()["n"]
-            if stock_count < quantity:
-                await message.answer(
-                    f"😕 Недостаточно ключей. Сейчас в наличии: {stock_count}. "
-                    "Выберите меньшее количество или дождитесь пополнения."
-                )
-                return
+            if product["shadowcheat_api"]:
+                if quantity > 100:
+                    await message.answer("Через ShadowCheat API можно заказать не более 100 ключей за раз.")
+                    return
+            else:
+                stock_count = db.execute(
+                    "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
+                    (product_id,),
+                ).fetchone()["n"]
+                if stock_count < quantity:
+                    await message.answer(
+                        f"😕 Недостаточно ключей. Сейчас в наличии: {stock_count}. "
+                        "Выберите меньшее количество или дождитесь пополнения."
+                    )
+                    return
             key_term = product["key_term"] if "key_term" in product.keys() else "Не указан"
             base_total = product["price_rub"] * quantity
             promo_code = active_promos.get(user_id)
@@ -944,16 +1034,21 @@ async def custom_quantity(call: CallbackQuery):
         await call.answer("Некорректный товар.", show_alert=True)
         return
     with db_conn() as db:
+        product = db.execute("SELECT shadowcheat_api FROM products WHERE id=? AND active=1", (product_id,)).fetchone()
         row = db.execute(
             "SELECT COUNT(*) AS n FROM stock WHERE product_id=? AND status='available'",
             (product_id,),
         ).fetchone()
-    if row["n"] <= 0:
+    if not product:
+        await call.answer("Товар не найден.", show_alert=True)
+        return
+    limit = 100 if product["shadowcheat_api"] else min(row["n"], 1000)
+    if limit <= 0:
         await call.answer("Ключи закончились.", show_alert=True)
         return
     quantity_input[call.from_user.id] = product_id
     await call.message.answer(
-        f"Введите количество ключей числом от 1 до {min(row['n'], 1000)}. "
+        f"Введите количество ключей числом от 1 до {limit}. "
         "Отправьте /cancel для отмены."
     )
     await call.answer()
