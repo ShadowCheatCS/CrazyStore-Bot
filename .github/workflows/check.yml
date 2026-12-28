@@ -15,4 +15,4 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile Python sources
-        run: python -m compileall -q app
+        run: python -m compileall -q app main.py
