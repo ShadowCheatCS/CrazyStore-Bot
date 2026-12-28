@@ -157,6 +157,7 @@ async def rollypay_callback(request: Request):
         raise HTTPException(status_code=400, detail="Missing order_id/payment_id")
 
     notification = None
+    admin_purchase_notice = None
     external_job = None
     with db_conn() as db:
         order = db.execute(
@@ -193,8 +194,22 @@ async def rollypay_callback(request: Request):
             # External procurement is reserved once before making the remote call.
             elif order["status"] not in ("paid", "paid_no_stock", "external_processing", "external_error", "external_unknown", "paid_after_cancel"):
                 product = db.execute(
-                    "SELECT shadowcheat_api FROM products WHERE id=?", (order["product_id"],)
+                    "SELECT name,shadowcheat_api FROM products WHERE id=?", (order["product_id"],)
                 ).fetchone()
+                if product:
+                    buyer = db.execute(
+                        "SELECT username FROM users WHERE telegram_id=?", (order["telegram_id"],)
+                    ).fetchone()
+                    admin_purchase_notice = {
+                        "order_id": order_id,
+                        "product_name": product["name"],
+                        "quantity": max(1, int(order["quantity"] or 1)),
+                        "amount": order["amount_rub"],
+                        "telegram_id": order["telegram_id"],
+                        "username": buyer["username"] if buyer else None,
+                        "key_term": order["key_term"],
+                        "source": "ShadowCheat API" if product["shadowcheat_api"] else "Склад",
+                    }
                 if product and product["shadowcheat_api"]:
                     token_row = db.execute(
                         "SELECT setting_value FROM app_settings WHERE setting_key='shadowcheat_token'"
@@ -306,6 +321,29 @@ async def rollypay_callback(request: Request):
 
     if external_job:
         await fulfill_shadowcheat_order(external_job)
+
+    if admin_purchase_notice:
+        username = admin_purchase_notice["username"]
+        buyer_label = f"@{escape(str(username))}" if username else f"ID <code>{admin_purchase_notice['telegram_id']}</code>"
+        admin_message = (
+            "🛒 <b>НОВАЯ ПОКУПКА</b>\\n"
+            f"Товар: <b>{escape(str(admin_purchase_notice['product_name']))}</b>\\n"
+            f"Количество: <b>{admin_purchase_notice['quantity']} шт.</b>\\n"
+            f"Сумма: <b>{admin_purchase_notice['amount']} ₽</b>\\n"
+            f"Покупатель: {buyer_label}\\n"
+            f"Срок: <b>{escape(str(admin_purchase_notice['key_term'] or 'не указан'))}</b>\\n"
+            f"Выдача: <b>{admin_purchase_notice['source']}</b>\\n"
+            f"Заказ: <code>{admin_purchase_notice['order_id']}</code>"
+        )
+        client = Bot(settings.bot_token)
+        try:
+            for admin_id in settings.admin_ids:
+                try:
+                    await client.send_message(admin_id, admin_message, parse_mode="HTML")
+                except Exception:
+                    logging.exception("Failed to notify admin %s about purchase %s", admin_id, order_id)
+        finally:
+            await client.session.close()
 
     if notification:
         messages = {
