@@ -781,6 +781,7 @@ async def create_purchase(message: Message, user_id: int, product_id: int, quant
                 "UPDATE orders SET payment_id=? WHERE order_id=?",
                 (payment["payment_id"], order_id),
             )
+        active_promos.pop(user_id, None)
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="💳 Перейти к оплате", url=payment["pay_url"])]
         ])
