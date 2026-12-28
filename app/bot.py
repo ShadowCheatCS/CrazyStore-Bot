@@ -23,7 +23,8 @@ bot = Bot(settings.bot_token)
 dp = Dispatcher()
 upload_mode = {}
 admin_input = {}
-quantity_input = {}\nfeature_input = {}
+quantity_input = {}
+feature_input = {}
 
 
 def admin(uid: int) -> bool:
@@ -48,7 +49,11 @@ def admin_menu():
             [InlineKeyboardButton(text="➕ Добавить категорию", callback_data="admin:addcat")],
             [InlineKeyboardButton(text="➕ Добавить товар", callback_data="admin:addproduct")],
             [InlineKeyboardButton(text="🔑 Загрузить ключи", callback_data="admin:addkeys")],
-            [InlineKeyboardButton(text="🗑 Удалить ключи", callback_data="admin:removekeys")],\n            [InlineKeyboardButton(text="✏️ Редактировать товары", callback_data="admin:editproducts")],\n            [InlineKeyboardButton(text="👥 Пользователи", callback_data="admin:users")],\n            [InlineKeyboardButton(text="📣 Рассылка", callback_data="admin:broadcast")],\n            [InlineKeyboardButton(text="🎟 Промокоды", callback_data="admin:promos")],
+            [InlineKeyboardButton(text="🗑 Удалить ключи", callback_data="admin:removekeys")],
+            [InlineKeyboardButton(text="✏️ Редактировать товары", callback_data="admin:editproducts")],
+            [InlineKeyboardButton(text="👥 Пользователи", callback_data="admin:users")],
+            [InlineKeyboardButton(text="📣 Рассылка", callback_data="admin:broadcast")],
+            [InlineKeyboardButton(text="🎟 Промокоды", callback_data="admin:promos")],
             [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="admin:back")],
         ]
     )
